@@ -1,0 +1,43 @@
+cmake_minimum_required(VERSION 3.21)
+
+# Follower Auto Equip's optional SKSE plugin (2.14, stage 1 of docs/ANALISE-DLL-HIBRIDO.md): the reads the mod does at
+# load (every recipe, ingredient and spell tome of the load order, and the load order's signature) done in C++ and
+# handed to Papyrus as arrays. Without the DLL (VR, an unsupported runtime, a player who leaves it out) the Papyrus
+# reads run as before.
+project(FollowerAutoEquip VERSION 1.0.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 23)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
+
+# CommonLibSSE-NG (alandtse fork, tag v16.12.0): the extern/CommonLibSSE-NG submodule (SE + AE in one DLL, no VR)
+set(FAE_COMMONLIB_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../extern/CommonLibSSE-NG"
+    CACHE PATH "CommonLibSSE-NG source checkout")
+set(ENABLE_SKYRIM_SE ON CACHE BOOL "" FORCE)
+set(ENABLE_SKYRIM_AE ON CACHE BOOL "" FORCE)
+set(ENABLE_SKYRIM_VR OFF CACHE BOOL "" FORCE)
+set(BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(SKSE_SUPPORT_PATCH_SAFETY OFF CACHE BOOL "" FORCE)
+set(COMMONLIB_PREBUILT OFF CACHE BOOL "" FORCE)
+set(COMMONLIB_ENABLE_IPO OFF CACHE BOOL "" FORCE)
+add_subdirectory("${FAE_COMMONLIB_DIR}" CommonLibSSE EXCLUDE_FROM_ALL)
+include("${FAE_COMMONLIB_DIR}/cmake/CommonLibSSE.cmake")
+
+find_package(spdlog CONFIG REQUIRED)
+
+add_commonlibsse_plugin(FollowerAutoEquip
+    AUTHOR "SirTanejo"
+    USE_ADDRESS_LIBRARY
+    SOURCES
+        src/main.cpp
+        src/Reads.cpp
+        src/Combat.cpp
+        src/Loot.cpp
+        src/Trade.cpp)
+
+target_include_directories(FollowerAutoEquip PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(FollowerAutoEquip PRIVATE spdlog::spdlog)
+target_precompile_headers(FollowerAutoEquip PRIVATE src/PCH.h)
+target_compile_definitions(FollowerAutoEquip PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_compile_options(FollowerAutoEquip PRIVATE /W4 /permissive- /Zc:preprocessor /utf-8)

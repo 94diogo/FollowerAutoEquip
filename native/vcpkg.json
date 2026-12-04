@@ -1,0 +1,12 @@
+{
+  "name": "follower-auto-equip",
+  "version-string": "1.0.0",
+  "builtin-baseline": "9fa95bf687fa6ae7f2da0673a8067e5fc1515c27",
+  "dependencies": [
+    "spdlog",
+    "fmt",
+    "directxtk",
+    "directxmath",
+    "rapidcsv"
+  ]
+}

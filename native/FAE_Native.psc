@@ -1,0 +1,115 @@
+Scriptname FAE_Native Hidden
+{(2.14) The optional SKSE plugin's functions (SKSE/Plugins/FollowerAutoEquip.dll, source in native/): the reads of the
+ whole load order at load (recipes, ingredients, spell tomes, the load order's signature) done in C++. Every caller asks
+ Ready() first and falls back to its Papyrus loop without the DLL (VR, an unsupported game version, left out).}
+
+; the functions' version this script was written for: the DLL's ApiVersion() must be the same (an old script with a new
+; DLL, or the other way round, is never mixed)
+Int Function ExpectedApi() Global
+	Return 11
+EndFunction
+
+; the DLL is loaded and speaks this script's version. SKSE answers -1 for a plugin that isn't loaded, so the native
+; below is only called with the DLL there
+Bool Function Ready() Global
+	If SKSE.GetPluginVersion("FollowerAutoEquip") == -1
+		Return False
+	EndIf
+	Return ApiVersion() == ExpectedApi()
+EndFunction
+
+Int Function ApiVersion() Global Native
+
+; (2.14, stage 3) spells by role: the schools the combat AI may pick for this follower (1 Alteration, 2 Conjuration,
+; 4 Destruction, 8 Illusion, 16 Restoration, 32 Alteration armor only; 0: no spell at all; -1: no filter). Powers,
+; shouts, scrolls, staffs and FAE's own spells are never held back. Kept by the DLL until the next load
+Function SetRoleSpells(Actor akActor, Int aiMask) Global Native
+Function ClearRoleSpells() Global Native
+; (2.14, stage 3, item 6) an Archer with ammo for their bow (1) never has a melee weapon picked by the combat AI; with none
+; (0) the AI draws the kit's sword on its own. -1: not an Archer. Mask bit 64 (RoleSpellMask, the Healer): the stronger a
+; heal the Healer knows, the more the combat AI wants it (item 7)
+Function SetArcherAmmo(Actor akActor, Int aiState) Global Native
+
+; (2.14, stage 3) helmet only in combat: the mode on or off (off: the stowed helmets back on), the members watched
+; (akStowed: the helmet the save says is in the bag), the stowed one (mod event FAE_HelmetChanged when it changes),
+; and a clean start at each load (nothing put back on)
+Function HelmetMode(Bool abOn) Global Native
+Function HelmetWatch(Actor akActor, Bool abOn, Form akStowed) Global Native
+Form Function HelmetOf(Actor akActor) Global Native
+Function HelmetClear() Global Native
+; how many times the DLL cleared its combat state (another save, a new game): FAE syncs again when it changed
+Int Function ResetCount() Global Native
+; (2.14, DLL item 9) True once after an armor piece or a weapon was put on akActor (by the game or by FAE). A teammate is
+; watched from the start; anyone else from their first call
+Bool Function TakeEquipChanged(Actor akActor) Global Native
+; (2.14, DLL item 10) the game's combat groups of the player and the members: 1 a living enemy still known, 0 none, -1 no
+; combat group to read
+Int Function FoesKnown() Global Native
+; (2.14, DLL item 8) the Item Equip Restrictor keyword ("RestrictEquip:...") that would stop akActor from wearing akPiece;
+; "" when none would, or when Item Equip Restrictor is not installed (its keywords then do nothing)
+String Function EquipRestricted(Actor akActor, Form akPiece) Global Native
+; (review 2.14) cheap: Item Equip Restrictor is installed and akPiece has a "RestrictEquip:" keyword (EquipRestricted only then)
+Bool Function HasEquipRestriction(Form akPiece) Global Native
+; (2.14, DLL item 3) the ash pile akBody became (a disintegration): None when it didn't
+ObjectReference Function AshPileOf(Actor akBody) Global Native
+; (2.14, DLL item 11) the gift keys the DLL follows for the trade window's click (keyboard scan code, SKSE gamepad code),
+; and whether the click is on. With Follower Equip Control loaded the click stays off (ClickEquipOn False)
+Function SetGiftKeys(Int aiKeyboard, Int aiGamepad, Bool abOn) Global Native
+Bool Function ClickEquipOn() Global Native
+; (2.14, DLL items 1 and 2) how much better akPiece could at most be than what it would replace on akActor: 0 or less means
+; FAE_Controller.TryEquipArmor would surely find it not better. A huge number when the bound can't tell (weighed in full)
+Float Function ArmorMargin(Actor akActor, Armor akPiece, Float afMaxWeight, Int aiClassMask, Bool abUniform, Armor akStowed) Global Native
+; (2.14, DLL item 2) the armor pieces among akItems surely not better for any of akTakers (ArmorMargin for each, with the
+; same index in the other arrays): their weighing is skipped for everyone
+; (2.14, DLL item 2) one code per item of a body: +1 skip (a token, or in akListed), +2 surely not better for the player,
+; +4 armor surely not better for any of akTakers (never jewelry)
+Int[] Function CorpseItemCodes(Form[] akItems, Form[] akListed, Actor[] akTakers, Float[] afMaxWeights, Int[] aiClassMasks, Bool abUniform, Form[] akStowed, Int[] aiKindMasks, Int[] aiDuals) Global Native
+; (2.14, DLL items 1 and 2) FAE_Controller.TryEquipWeapon would surely refuse akWeapon for akActor (in either hand)
+Bool Function WeaponSurelyWorse(Actor akActor, Weapon akWeapon, Float afMaxWeight, Int aiKindMask, Bool abDual) Global Native
+Form[] Function SurelyWorseForAll(Form[] akItems, Actor[] akTakers, Float[] afMaxWeights, Int[] aiClassMasks, Bool abUniform, Form[] akStowed) Global Native
+; (2.14, DLL item 4) weapons dropped this session within afRadius of akBody, loaded, not owned by a faction, less than
+; afHeight apart in height (FAE_Controller.DroppedToBody checks each one as before)
+ObjectReference[] Function DroppedWeaponsNear(Actor akBody, Float afRadius, Float afHeight) Global Native
+
+; FAE_Controller.LoadOrderSig's rule, the same string
+String Function LoadOrderSig() Global Native
+
+; FAE_Controller.BuildTomeSpells: akKeep (the saved list, as it was), then each spell a spell tome teaches that isn't there
+Form[] Function TomeSpells(Form[] akKeep) Global Native
+
+; FAE_Extra.BuildCookbook's loop: reads every recipe once (the getters below hand the lists out). Returns the recipes read
+Int Function ScanRecipes(Keyword akWheel, Keyword akTable, Keyword akForge, Keyword akSmelter, Keyword akTan) Global Native
+Form[] Function TemperPieces() Global Native ; the tempered pieces, the first recipe of each
+Form[] Function TemperMats() Global Native ; their material, in the same order
+Form[] Function AmmoRecipes() Global Native ; the forge's ammo recipes (AmmoRecipeOk still applies)
+Form[] Function ForgePieces() Global Native ; weapons and armor made at the forge, the first recipe of each
+Form[] Function ForgeRecipes() Global Native ; their recipe, in the same order
+Form[] Function SmeltOut() Global Native ; what the smelter makes, once each
+Form[] Function TanRecipes() Global Native ; the rack's one-material recipes (MadeAtRack still applies)
+Form[] Function DishRecipes() Global Native ; a potion or food made at any other station (the food and allowed checks still apply)
+
+; (from the same read) the lists after FAE_Extra's own checks, made in C++: the ammo after AmmoRecipeOk, the rack's
+; recipes after MadeAtRack, the dishes after IsFoodHere, the allowed list (akAllowed: FAE_CookAllow) and PlainIngredients
+Form[] Function FinalAmmo() Global Native
+Form[] Function FinalTan() Global Native
+Form[] Function FinalDishes(Form[] akAllowed) Global Native
+
+; FAE_Extra.TemperMaterial / ForgeQty: each piece's tempering material and forge recipe, asked of the DLL (the lists
+; aren't written into the save piece by piece). The first ask of a game session reads the recipes if they weren't yet
+Form Function TemperMatOf(Form akPiece) Global Native
+Form Function ForgeRecipeOf(Form akPiece) Global Native
+
+; (2.14) Ready(), asked once a load (FAE_Controller.OnGameLoaded writes it): for the lookups asked piece by piece
+Bool Function Ok() Global
+	Int v = StorageUtil.GetIntValue(None, "FAE_NativeOk", -1)
+	If v < 0
+		v = Ready() as Int
+		StorageUtil.SetIntValue(None, "FAE_NativeOk", v)
+	EndIf
+	; (review 2.14) the value comes from the save: a script resumed or a load event before OnGameLoaded may read the
+	; 1 of a game that had the DLL, in a game without it. One quick check keeps unbound functions from being called
+	Return v == 1 && SKSE.GetPluginVersion("FollowerAutoEquip") != -1
+EndFunction
+
+; FAE_Party.BuildAlchemy: the playable ingredients with one of these effects, never akExclude, in the game's order
+Form[] Function IngredientsWithEffects(MagicEffect[] akEffects, Form akExclude) Global Native
