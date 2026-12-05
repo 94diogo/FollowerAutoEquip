@@ -92,6 +92,17 @@ namespace fae::combat
 			}
 		}
 
+		// (2.14.4) a Restoration heal that flies or lands on a spot (aimed, target location) heals whoever it reaches, an enemy
+		// in the way too. Attacks, self heals and heals on one chosen actor (FAE's Healing Hands) are not this
+		bool StrayHeal(const RE::SpellItem* a_spell)
+		{
+			if (a_spell->IsHostile()) {
+				return false;
+			}
+			const auto delivery = a_spell->GetDelivery();
+			return delivery == RE::MagicSystem::Delivery::kAimed || delivery == RE::MagicSystem::Delivery::kTargetLocation;
+		}
+
 		// true: the role may cast it (or it isn't a spell this filter looks at)
 		bool Allowed(RE::Actor* a_actor, RE::TESForm* a_item)
 		{
@@ -116,7 +127,21 @@ namespace fae::combat
 				return true;  // no school (a mod's odd spell): never held back
 			}
 			if ((mask & bit) != 0) {
-				return true;
+				// (2.14.4, the author 05/12: "a curandeira pode usar sim magias ofensivas em inimigos, não pode é lançar magias
+				// de cura em inimigos") the roles that heal (Healer, Paladin: bit 64) leave a heal that could reach an enemy
+				if (bit != kRestoration || (mask & kBestHeal) == 0 || !StrayHeal(spell)) {
+					return true;
+				}
+				const auto hkey = (static_cast<std::uint64_t>(a_actor->GetFormID()) << 32) | spell->GetFormID();
+				bool hfirst = false;
+				{
+					std::scoped_lock l{ g_lock };
+					hfirst = g_logged.insert(hkey).second;
+				}
+				if (hfirst) {
+					spdlog::info("spells by role: {:08X} won't cast {:08X} {} (a heal that could reach an enemy)", a_actor->GetFormID(), spell->GetFormID(), spell->GetName());
+				}
+				return false;
 			}
 			if (bit == kAlteration && (mask & kArmorOnly) != 0 && IsArmorSpell(spell)) {
 				return true;
