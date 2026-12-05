@@ -1149,6 +1149,20 @@ namespace fae::combat
 			const auto it = g_watch.find(a_actor->GetFormID());
 			return it != g_watch.end() && it->second != 0 ? RE::TESForm::LookupByID(it->second) : nullptr;
 		}
+
+		// (2.14.3) a follower bleeding out back on their feet: health alone does not end an essential teammate's bleedout
+		// (they stay down until the fight is over, even at full health). Alive again, then the stand-up animation. True
+		// when they were down and are up now
+		bool StandUp(RE::StaticFunctionTag*, RE::Actor* a_actor)
+		{
+			if (!a_actor || a_actor->IsDead() || !a_actor->IsBleedingOut() || a_actor->IsPlayerRef()) {
+				return false;
+			}
+			a_actor->SetLifeState(RE::ACTOR_LIFE_STATE::kAlive);
+			a_actor->NotifyAnimationGraph("BleedOutStop");
+			spdlog::info("stand up: {:08X} bleeding out now {}", a_actor->GetFormID(), a_actor->IsBleedingOut());
+			return !a_actor->IsBleedingOut();
+		}
 	}
 
 	void Install()
@@ -1241,6 +1255,7 @@ namespace fae::combat
 		a_vm->RegisterFunction("FoesKnown", kScript, FoesKnown);  // reads the combat groups: on the main thread
 		a_vm->RegisterFunction("HasEquipRestriction", kScript, HasEquipRestriction, true);  // static data: any thread
 		a_vm->RegisterFunction("EquipRestricted", kScript, EquipRestricted);  // reads the inventory and effects: on the main thread
+		a_vm->RegisterFunction("StandUp", kScript, StandUp);  // the actor's life state: on the main thread
 		return true;
 	}
 }
