@@ -166,7 +166,7 @@ namespace fae::combat
 			if (alive < limit) {
 				return true;
 			}
-			// (test) once per actor and summon count in the log, to see the cap act
+			// once per actor and summon count in the log
 			const auto key = (static_cast<std::uint64_t>(a_actor->GetFormID()) << 32) | (0xFFFFFF00u + alive);
 			bool       first = false;
 			{
@@ -636,8 +636,8 @@ namespace fae::combat
 						}
 					}
 					if (who && (teammate || tell)) {
-						// (test 02/12) what the DLL saw and whether Papyrus is told: once per piece put on a member
-						spdlog::info("equip: {:08X} {} put on {} ({}): {}", id, who->GetName(), put->GetName(), put->Is(RE::FormType::Weapon) ? "weapon" : "armor",
+						// (2.14.2) debug only: one line per piece put on a member was written and flushed on every equip
+						spdlog::debug("equip: {:08X} {} put on {} ({}): {}", id, who->GetName(), put->GetName(), put->Is(RE::FormType::Weapon) ? "weapon" : "armor",
 							tell ? "FAE told" : (who->IsInCombat() ? "in a fight: the tick looks after it" : "under 5 s since the last: the flag waits"));
 					}
 					if (tell) {
@@ -690,7 +690,7 @@ namespace fae::combat
 				}
 			}
 			if (changed) {
-				spdlog::info("spells by role: {:08X} {} mask {}", id, a_actor->GetName(), a_mask);  // (test 02/12) what Papyrus sent
+				spdlog::info("spells by role: {:08X} {} mask {}", id, a_actor->GetName(), a_mask);
 			}
 		}
 

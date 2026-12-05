@@ -276,7 +276,7 @@ namespace fae::trade
 					return;  // the piece stays with the follower
 				}
 				if (why) {
-					spdlog::info("trade click: key held, left to the game ({})", why);  // (test 02/12) why a click wasn't FAE's
+					spdlog::info("trade click: key held, left to the game ({})", why);
 				}
 			}
 			if (g_original) {
