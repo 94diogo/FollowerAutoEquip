@@ -482,6 +482,71 @@ namespace fae::loot
 			return codes;
 		}
 
+		// ---------------------------------------------------------------- (perf 2.14.7) the group sale's first sort
+
+		bool KwStr(RE::TESForm* a_form, const char* a_edid)
+		{
+			auto* kf = a_form->As<RE::BGSKeywordForm>();
+			return kf && kf->HasKeywordString(a_edid);
+		}
+
+		// FAE_Extra.Sellable's checks that depend on the piece alone, the same in every bag: worth something, playable, not
+		// a token (IsToken); a weapon or armor not enchanted (its base form, as Papyrus's GetEnchantment) nor rare (IsRare:
+		// DaedricArtifact, MagicDisallowEnchanting); a misc object a clutter piece (VendorItemClutter, none of ore, hide,
+		// animal part, firewood, gem; never gold, a lockpick or firewood by ID). Anything else is never sold
+		bool SaleStatic(RE::TESForm* a_item)
+		{
+			if (!a_item || a_item->GetGoldValue() <= 0 || !a_item->GetPlayable() || Token(a_item)) {
+				return false;
+			}
+			if (auto* w = a_item->As<RE::TESObjectWEAP>()) {
+				return !w->formEnchanting && !KwStr(w, "DaedricArtifact") && !KwStr(w, "MagicDisallowEnchanting");
+			}
+			if (auto* ar = a_item->As<RE::TESObjectARMO>()) {
+				return !ar->formEnchanting && !KwStr(ar, "DaedricArtifact") && !KwStr(ar, "MagicDisallowEnchanting");
+			}
+			if (!a_item->Is(RE::FormType::Misc)) {
+				return false;  // a soul gem or a key has its own form type; a book, a potion... never
+			}
+			const auto id = a_item->GetFormID();
+			if (id == 0x0000000F || id == 0x0000000A || id == 0x0006F993) {
+				return false;
+			}
+			static constexpr const char* notClutter[] = { "VendorItemOreIngot", "VendorItemAnimalHide", "VendorItemAnimalPart", "VendorItemFirewood", "VendorItemGem" };
+			if (!KwStr(a_item, "VendorItemClutter")) {
+				return false;
+			}
+			for (const auto* k : notClutter) {
+				if (KwStr(a_item, k)) {
+					return false;
+				}
+			}
+			return true;
+		}
+
+		// (perf 2.14.7) the pieces among a_items that a_owner holds and that pass SaleStatic, in a_items' order: FAE_Extra
+		// asks the per-bag checks (the owner's lists, who wants it) only for these. On the main thread (the inventory)
+		std::vector<RE::TESForm*> SaleCandidates(RE::StaticFunctionTag*, RE::Actor* a_owner, std::vector<RE::TESForm*> a_items)
+		{
+			std::vector<RE::TESForm*> out;
+			if (!a_owner || a_items.empty()) {
+				return out;
+			}
+			const auto counts = a_owner->GetInventoryCounts();
+			for (auto* item : a_items) {
+				auto* bound = item ? item->As<RE::TESBoundObject>() : nullptr;
+				if (!bound) {
+					continue;
+				}
+				const auto it = counts.find(bound);
+				if (it == counts.end() || it->second <= 0 || !SaleStatic(item)) {
+					continue;
+				}
+				out.push_back(item);
+			}
+			return out;
+		}
+
 		// (item 3) the ash pile the body became, None when it didn't
 		RE::TESObjectREFR* AshPileOf(RE::StaticFunctionTag*, RE::Actor* a_body)
 		{
@@ -693,6 +758,7 @@ namespace fae::loot
 		a_vm->RegisterFunction("ArmorMargin", kScript, ArmorMargin);  // the worn gear: on the main thread
 		a_vm->RegisterFunction("SurelyWorseForAll", kScript, SurelyWorseForAll);
 		a_vm->RegisterFunction("CorpseItemCodes", kScript, CorpseItemCodes);
+		a_vm->RegisterFunction("SaleCandidates", kScript, SaleCandidates);  // the bag: on the main thread
 		a_vm->RegisterFunction("WeaponSurelyWorse", kScript, WeaponSurelyWorse);
 		a_vm->RegisterFunction("AshPileOf", kScript, AshPileOf);                    // the body's extra data: on the main thread
 		a_vm->RegisterFunction("DroppedWeaponsNear", kScript, DroppedWeaponsNear);  // the cells' references: on the main thread

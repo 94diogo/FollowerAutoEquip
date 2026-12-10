@@ -80,6 +80,10 @@ Float Function ArmorMargin(Actor akActor, Armor akPiece, Float afMaxWeight, Int 
 Int[] Function CorpseItemCodes(Form[] akItems, Form[] akListed, Actor[] akTakers, Float[] afMaxWeights, Int[] aiClassMasks, Bool abUniform, Form[] akStowed, Int[] aiKindMasks, Int[] aiDuals) Global Native
 ; (2.14, DLL items 1 and 2) FAE_Controller.TryEquipWeapon would surely refuse akWeapon for akActor (in either hand)
 Bool Function WeaponSurelyWorse(Actor akActor, Weapon akWeapon, Float afMaxWeight, Int aiKindMask, Bool abDual) Global Native
+; (perf 2.14.7) the pieces among akItems that akOwner holds and that could be sold whatever bag they are in (worth
+; something, playable, not a token; a weapon or armor neither enchanted nor rare; a misc object a clutter piece):
+; FAE_Extra.Sellable's per-bag checks run only for these
+Form[] Function SaleCandidates(Actor akOwner, Form[] akItems) Global Native
 Form[] Function SurelyWorseForAll(Form[] akItems, Actor[] akTakers, Float[] afMaxWeights, Int[] aiClassMasks, Bool abUniform, Form[] akStowed) Global Native
 ; (2.14, DLL item 4) weapons dropped this session within afRadius of akBody, loaded, not owned by a faction, less than
 ; afHeight apart in height (FAE_Controller.DroppedToBody checks each one as before)
