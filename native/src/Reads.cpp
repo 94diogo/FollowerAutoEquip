@@ -19,7 +19,7 @@ namespace fae::reads
 		constexpr auto kScript = "FAE_Native"sv;
 		// raised whenever a function's meaning changes: FAE_Native.psc's NATIVE_API must match (an old .pex with a new
 		// DLL, or the other way round, falls back to the Papyrus reads)
-		constexpr std::int32_t kApiVersion = 12; // 12: a fallen follower stood up (Combat.cpp); 11: the click in the trade window (Trade.cpp); 10: the weapon bound; 9: the armor bound for the weighing (items 1 and 2), a body's armor settled in one call; 8: equips seen at once, the game's combat read for the fight's end, Item Equip Restrictor's keywords read before an equip, ash piles and weapons dropped next to a body (Loot.cpp); 7: best spell of each magic role, summons capped; 5: spells by role and helmet only in combat (Combat.cpp); 6: the Archer's melee check, the Healer's heal score
+		constexpr std::int32_t kApiVersion = 14; // 14: the charge of a worn weapon set on the item (Loot.cpp); 13: soul gems read one by one, the soul a gem the player filled included (Loot.cpp); 12: a fallen follower stood up (Combat.cpp); 11: the click in the trade window (Trade.cpp); 10: the weapon bound; 9: the armor bound for the weighing (items 1 and 2), a body's armor settled in one call; 8: equips seen at once, the game's combat read for the fight's end, Item Equip Restrictor's keywords read before an equip, ash piles and weapons dropped next to a body (Loot.cpp); 7: best spell of each magic role, summons capped; 5: spells by role and helmet only in combat (Combat.cpp); 6: the Archer's melee check, the Healer's heal score
 
 		bool IsMisc(const RE::TESForm* a_form)
 		{

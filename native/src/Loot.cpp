@@ -528,8 +528,168 @@ namespace fae::loot
 		}
 	}
 
+	namespace
+	{
+		// ---------------------------------------------------------------- (after 2.14.5) soul gems, one by one
+
+		// FAE_Controller.SoulEnergy: the charge a soul gives a weapon
+		float SoulCharge(RE::SOUL_LEVEL a_level)
+		{
+			switch (a_level) {
+			case RE::SOUL_LEVEL::kPetty:
+				return 250.0f;
+			case RE::SOUL_LEVEL::kLesser:
+				return 500.0f;
+			case RE::SOUL_LEVEL::kCommon:
+				return 1000.0f;
+			case RE::SOUL_LEVEL::kGreater:
+				return 2000.0f;
+			case RE::SOUL_LEVEL::kGrand:
+				return 3000.0f;
+			default:
+				return 0.0f;
+			}
+		}
+
+		struct GemUnit
+		{
+			RE::TESSoulGem*    gem{ nullptr };
+			RE::ExtraDataList* xList{ nullptr };  // none: the gems with no extra data of their own
+			RE::SOUL_LEVEL     soul{ RE::SOUL_LEVEL::kNone };
+			std::int32_t       count{ 0 };
+		};
+
+		// Every filled gem a_owner carries, each with its own soul. A gem the player filled (Soul Trap) is the empty gem's
+		// form with the soul on that gem's extra data, which SoulGem.GetSoulSize can't see (it reads the form); a gem found
+		// already filled is a form of its own with the soul in it. Never a reusable gem (Azura's Star, the Black Star: the
+		// game's ReusableSoulGem keyword), a quest's gem, nor (a_noFavorites) one the player favorited
+		std::vector<GemUnit> FilledGems(RE::TESObjectREFR* a_owner, bool a_noFavorites)
+		{
+			std::vector<GemUnit> found;
+			if (!a_owner) {
+				return found;
+			}
+			auto inv = a_owner->GetInventory([](RE::TESBoundObject& a_obj) { return a_obj.Is(RE::FormType::SoulGem); });
+			for (auto& [obj, data] : inv) {
+				auto* gem = obj ? obj->As<RE::TESSoulGem>() : nullptr;
+				auto& entry = data.second;
+				if (!gem || data.first <= 0 || gem->HasKeywordString("ReusableSoulGem") || (entry && entry->IsQuestObject())) {
+					continue;
+				}
+				std::int32_t listed = 0;
+				bool         favorite = false;  // a favorite of this form: the units with no list of their own are left too
+				if (entry && entry->extraLists) {
+					for (auto* xl : *entry->extraLists) {
+						if (!xl) {
+							continue;
+						}
+						const auto n = xl->GetCount();
+						listed += n;
+						if (a_noFavorites && xl->HasType(RE::ExtraDataType::kHotkey)) {
+							favorite = true;
+						}
+						auto soul = xl->GetSoulLevel();
+						if (soul == RE::SOUL_LEVEL::kNone) {
+							soul = gem->GetContainedSoul();
+						}
+						if (soul == RE::SOUL_LEVEL::kNone || n <= 0 || (a_noFavorites && xl->HasType(RE::ExtraDataType::kHotkey)) || xl->HasQuestObjectAlias()) {
+							continue;
+						}
+						found.push_back({ gem, xl, soul, n });
+					}
+				}
+				// (review) RemoveItem with no list lets the game pick the unit, which could be the favorite
+				if (data.first > listed && !favorite && gem->GetContainedSoul() != RE::SOUL_LEVEL::kNone) {
+					found.push_back({ gem, nullptr, gem->GetContainedSoul(), data.first - listed });
+				}
+			}
+			return found;
+		}
+
+		// The soul (1 petty ... 5 grand; 0: no filled gem) of the gem picked from a_owner's bag: the smallest that gives
+		// a_need of charge, else the biggest there is (a_need 0: the smallest of all, the big souls kept). a_take: that
+		// very gem is removed (Papyrus's RemoveItem of the form could take another of the same form, an empty one)
+		std::int32_t TakeSoul(RE::StaticFunctionTag*, RE::TESObjectREFR* a_owner, float a_need, bool a_take, bool a_noFavorites)
+		{
+			auto gems = FilledGems(a_owner, a_noFavorites);
+			if (gems.empty()) {
+				return 0;
+			}
+			std::ranges::stable_sort(gems, {}, [](const GemUnit& a_unit) { return SoulCharge(a_unit.soul); });
+			auto pick = std::ranges::find_if(gems, [a_need](const GemUnit& a_unit) { return SoulCharge(a_unit.soul) >= a_need; });
+			if (pick == gems.end()) {
+				pick = std::prev(gems.end());
+			}
+			const auto soul = pick->soul;
+			if (a_take) {
+				a_owner->RemoveItem(pick->gem, 1, RE::ITEM_REMOVE_REASON::kRemove, pick->xList, nullptr);
+			}
+			return static_cast<std::int32_t>(soul);
+		}
+
+		// how many filled gems a_owner carries (as TakeSoul sees them, favorites counted)
+		std::int32_t FilledGemCount(RE::StaticFunctionTag*, RE::TESObjectREFR* a_owner)
+		{
+			std::int32_t total = 0;
+			for (const auto& unit : FilledGems(a_owner, false)) {
+				total += unit.count;
+			}
+			return total;
+		}
+
+		// (after 2.14.5, API 14) The charge of the weapon a_actor wears in a_hand (1 right, 0 left) set to a_charge. While a
+		// weapon is worn, casts and hits spend the actor value (Right/LeftItemCharge); the item (ExtraCharge on the worn
+		// unit, what WornObject.GetItemCharge reads) keeps the charge it had when put on until it is taken off (test 09/12).
+		// Both are set, so FAE's reads and the weapon once taken off agree. False: no worn weapon in that hand
+		bool SetWornCharge(RE::StaticFunctionTag*, RE::Actor* a_actor, std::int32_t a_hand, float a_charge)
+		{
+			if (!a_actor || a_charge < 0.0f) {
+				return false;
+			}
+			const bool left = a_hand == 0;
+			auto*      worn = a_actor->GetEquippedObject(left);
+			if (!worn || !worn->Is(RE::FormType::Weapon)) {
+				return false;
+			}
+			const auto wornType = left ? RE::ExtraDataType::kWornLeft : RE::ExtraDataType::kWorn;
+			auto       inv = a_actor->GetInventory([worn](RE::TESBoundObject& a_obj) { return &a_obj == worn; });
+			for (auto& [obj, data] : inv) {
+				auto& entry = data.second;
+				if (!entry || !entry->extraLists) {
+					continue;
+				}
+				for (auto* xl : *entry->extraLists) {
+					if (!xl || !xl->HasType(wornType)) {
+						continue;
+					}
+					if (auto* xCharge = xl->GetByType<RE::ExtraCharge>()) {
+						xCharge->charge = a_charge;
+					} else {
+						auto* added = RE::BSExtraData::Create<RE::ExtraCharge>();
+						if (!added) {
+							return false;
+						}
+						added->charge = a_charge;
+						xl->Add(added);
+					}
+					const auto av = left ? RE::ActorValue::kLeftItemCharge : RE::ActorValue::kRightItemCharge;
+					auto*      owner = a_actor->AsActorValueOwner();
+					const auto now = owner->GetActorValue(av);
+					if (a_charge > now) {
+						owner->RestoreActorValue(av, a_charge - now);
+					}
+					return true;
+				}
+			}
+			return false;
+		}
+	}
+
 	bool Register(RE::BSScript::IVirtualMachine* a_vm)
 	{
+		a_vm->RegisterFunction("TakeSoul", kScript, TakeSoul);              // the bag, and removes a gem: on the main thread
+		a_vm->RegisterFunction("FilledGemCount", kScript, FilledGemCount);  // the bag: on the main thread
+		a_vm->RegisterFunction("SetWornCharge", kScript, SetWornCharge);    // the worn item's extra data: on the main thread
 		a_vm->RegisterFunction("ArmorMargin", kScript, ArmorMargin);  // the worn gear: on the main thread
 		a_vm->RegisterFunction("SurelyWorseForAll", kScript, SurelyWorseForAll);
 		a_vm->RegisterFunction("CorpseItemCodes", kScript, CorpseItemCodes);

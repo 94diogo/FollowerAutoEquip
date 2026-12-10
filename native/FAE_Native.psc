@@ -6,7 +6,7 @@ Scriptname FAE_Native Hidden
 ; the functions' version this script was written for: the DLL's ApiVersion() must be the same (an old script with a new
 ; DLL, or the other way round, is never mixed)
 Int Function ExpectedApi() Global
-	Return 11
+	Return 14
 EndFunction
 
 ; the DLL is loaded and speaks this script's version. SKSE answers -1 for a plugin that isn't loaded, so the native
@@ -29,6 +29,9 @@ Function ClearRoleSpells() Global Native
 ; (0) the AI draws the kit's sword on its own. -1: not an Archer. Mask bit 64 (RoleSpellMask, the Healer): the stronger a
 ; heal the Healer knows, the more the combat AI wants it (item 7)
 Function SetArcherAmmo(Actor akActor, Int aiState) Global Native
+; (2.14.3) a follower bleeding out back on their feet (health alone leaves an essential teammate down until the fight
+; ends): True when they were down and are up now
+Bool Function StandUp(Actor akActor) Global Native
 
 ; (2.14, stage 3) helmet only in combat: the mode on or off (off: the stowed helmets back on), the members watched
 ; (akStowed: the helmet the save says is in the bag), the stowed one (mod event FAE_HelmetChanged when it changes),
@@ -52,6 +55,17 @@ String Function EquipRestricted(Actor akActor, Form akPiece) Global Native
 Bool Function HasEquipRestriction(Form akPiece) Global Native
 ; (2.14, DLL item 3) the ash pile akBody became (a disintegration): None when it didn't
 ObjectReference Function AshPileOf(Actor akBody) Global Native
+; (after 2.14.5, API 13) the soul (1 petty ... 5 grand; 0: none) of the filled gem picked from akOwner's bag, each gem read
+; with its own soul (a gem the player filled is the empty gem's form with the soul on it: SoulGem.GetSoulSize reads 0
+; there). The smallest giving afNeed of charge, else the biggest (afNeed 0: the smallest). abTake removes that very gem.
+; Never Azura's Star, the Black Star, a quest's gem, nor (abNoFavorites) one the player favorited
+Int Function TakeSoul(ObjectReference akOwner, Float afNeed, Bool abTake, Bool abNoFavorites) Global Native
+; how many filled gems akOwner carries, read the same way
+Int Function FilledGemCount(ObjectReference akOwner) Global Native
+; (after 2.14.5, API 14) the charge of the weapon akActor wears in aiHand (1 right, 0 left) set to afCharge: on the actor
+; value (what casts and hits spend while it is worn) and on the item (what it keeps once taken off, what
+; WornObject.GetItemCharge reads). False: no worn weapon in that hand
+Bool Function SetWornCharge(Actor akActor, Int aiHand, Float afCharge) Global Native
 ; (2.14, DLL item 11) the gift keys the DLL follows for the trade window's click (keyboard scan code, SKSE gamepad code),
 ; and whether the click is on. With Follower Equip Control loaded the click stays off (ClickEquipOn False)
 Function SetGiftKeys(Int aiKeyboard, Int aiGamepad, Bool abOn) Global Native
