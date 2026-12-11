@@ -6,7 +6,7 @@ Scriptname FAE_Native Hidden
 ; the functions' version this script was written for: the DLL's ApiVersion() must be the same (an old script with a new
 ; DLL, or the other way round, is never mixed)
 Int Function ExpectedApi() Global
-	Return 15
+	Return 18
 EndFunction
 
 ; the DLL is loaded and speaks this script's version. SKSE answers -1 for a plugin that isn't loaded, so the native
@@ -91,6 +91,13 @@ ObjectReference[] Function DroppedWeaponsNear(Actor akBody, Float afRadius, Floa
 
 ; FAE_Controller.LoadOrderSig's rule, the same string
 String Function LoadOrderSig() Global Native
+
+; (2.15, the compatibility wildcard) the plugins other than the game and this mod that hold the follower now: quests with
+; them in an alias, the AI package running, the default outfit. "plugin:alias|plugin:package|...", "" when none
+String Function TugSource(Actor akFollower) Global Native
+
+; (2.15) the MCM's list of mods: a plugin's name as its file spells it, without the extension ("" when not loaded)
+String Function PluginTitle(String asPlugin) Global Native
 
 ; FAE_Controller.BuildTomeSpells: akKeep (the saved list, as it was), then each spell a spell tome teaches that isn't there
 Form[] Function TomeSpells(Form[] akKeep) Global Native

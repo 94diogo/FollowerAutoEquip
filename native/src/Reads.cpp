@@ -2,6 +2,7 @@
 
 #include "Reads.h"
 
+#include <array>
 #include <format>
 #include <mutex>
 #include <unordered_map>
@@ -19,7 +20,7 @@ namespace fae::reads
 		constexpr auto kScript = "FAE_Native"sv;
 		// raised whenever a function's meaning changes: FAE_Native.psc's NATIVE_API must match (an old .pex with a new
 		// DLL, or the other way round, falls back to the Papyrus reads)
-		constexpr std::int32_t kApiVersion = 15; // 15: the group sale's first sort (SaleCandidates, Loot.cpp); 14: the charge of a worn weapon set on the item (Loot.cpp); 13: soul gems read one by one, the soul a gem the player filled included (Loot.cpp); 12: a fallen follower stood up (Combat.cpp); 11: the click in the trade window (Trade.cpp); 10: the weapon bound; 9: the armor bound for the weighing (items 1 and 2), a body's armor settled in one call; 8: equips seen at once, the game's combat read for the fight's end, Item Equip Restrictor's keywords read before an equip, ash piles and weapons dropped next to a body (Loot.cpp); 7: best spell of each magic role, summons capped; 5: spells by role and helmet only in combat (Combat.cpp); 6: the Archer's melee check, the Healer's heal score
+		constexpr std::int32_t kApiVersion = 18; // 18: a plugin's name as its file spells it, no extension (PluginTitle); 17: an alias that watches the gear tagged "alias-eq" (TugSource); 16: who else drives a follower (TugSource); 15: the group sale's first sort (SaleCandidates, Loot.cpp); 14: the charge of a worn weapon set on the item (Loot.cpp); 13: soul gems read one by one, the soul a gem the player filled included (Loot.cpp); 12: a fallen follower stood up (Combat.cpp); 11: the click in the trade window (Trade.cpp); 10: the weapon bound; 9: the armor bound for the weighing (items 1 and 2), a body's armor settled in one call; 8: equips seen at once, the game's combat read for the fight's end, Item Equip Restrictor's keywords read before an equip, ash piles and weapons dropped next to a body (Loot.cpp); 7: best spell of each magic role, summons capped; 5: spells by role and helmet only in combat (Combat.cpp); 6: the Archer's melee check, the Healer's heal score
 
 		bool IsMisc(const RE::TESForm* a_form)
 		{
@@ -415,11 +416,165 @@ namespace fae::reads
 		}
 	}
 
+	namespace
+	{
+		// (2.15, the compatibility wildcard) the game itself, this mod's own family and the mods it already has rules for
+		// (FAE_Controller's optional mods) are never a rival
+		bool BaseOrOwn(std::string_view a_name)
+		{
+			static constexpr std::array<std::string_view, 22> kNames{ "Skyrim.esm"sv, "Update.esm"sv, "Dawnguard.esm"sv, "HearthFires.esm"sv,
+				"Dragonborn.esm"sv, "Unofficial Skyrim Special Edition Patch.esp"sv, "ccQDRSSE001-SurvivalMode.esl"sv, "FollowerAutoEquip.esp"sv,
+				"FollowerAutoInstinct.esp"sv, "nwsFollowerFramework.esp"sv, "SFF.esp"sv, "EFFCore.esm"sv, "AmazingFollowerTweaks.esp"sv, "iAFT.esp"sv,
+				"UFO - Ultimate Follower Overhaul.esp"sv, "Horde.esp"sv, "FollowerLoot.esp"sv, "FollowerForage.esp"sv, "FollowerLivePackage.esp"sv,
+				"FollowerWander2.esp"sv, "Wayfarer.esp"sv, "Dynamic Follower Banter.esp"sv };
+			for (auto n : kNames) {
+				if (a_name.size() == n.size() && std::equal(a_name.begin(), a_name.end(), n.begin(), [](char a, char b) { return std::tolower(static_cast<unsigned char>(a)) == std::tolower(static_cast<unsigned char>(b)); })) {
+					return true;
+				}
+			}
+			return false;
+		}
+
+		// a_own: the plugin that made the follower (their own mod's quests and packages are tagged "own", never a rival:
+		// a custom follower sits in their own quest's alias, and the game's AI putting a piece back on must not blame it)
+		void AddFile(std::vector<std::string>& a_out, const RE::TESForm* a_form, std::string_view a_tag, std::string_view a_own)
+		{
+			const auto* file = a_form ? a_form->GetFile(0) : nullptr;
+			if (!file) {
+				return;
+			}
+			std::string_view name{ file->fileName };
+			if (name.empty() || BaseOrOwn(name)) {
+				return;
+			}
+			if (name == a_own) {
+				a_tag = "own"sv;
+			}
+			// (2.15, test 11/12) one part per plugin and tag: a mod that holds the follower in an alias AND runs its package
+			// on them gives both parts (only the first one kept hid the package from the package rival check)
+			for (auto& have : a_out) {
+				if (have.starts_with(name) && have.size() > name.size() && have[name.size()] == ':') {
+					const std::string_view tail{ have.data() + name.size() + 1, have.size() - name.size() - 1 };
+					if (tail == a_tag || (a_tag == "alias"sv && tail == "alias-eq"sv)) {
+						return;
+					}
+					if (a_tag == "alias-eq"sv && tail == "alias"sv) {
+						have += "-eq"; // the same plugin seen again, this time with a script that watches the gear
+						return;
+					}
+				}
+			}
+			a_out.push_back(std::format("{}:{}", name, a_tag));
+		}
+
+		// (2.15, test 11/12: Immersive Citizens holds most NPCs in an alias and was blamed for a test rival's undoing) an alias
+		// whose script reacts when the follower puts on or takes off a piece: the one most likely to undo FAE's equip
+		bool AliasWatchesGear(const RE::BGSBaseAlias* a_alias)
+		{
+			auto* vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
+			auto* policy = vm ? vm->GetObjectHandlePolicy() : nullptr;
+			if (!a_alias || !policy) {
+				return false;
+			}
+			const auto handle = policy->GetHandleForObject(RE::BGSRefAlias::VMTYPEID, a_alias);
+			if (handle == policy->EmptyHandle()) {
+				return false;
+			}
+			RE::BSSpinLockGuard guard{ vm->attachedScriptsLock };
+			const auto it = vm->attachedScripts.find(handle);
+			if (it == vm->attachedScripts.end()) {
+				return false;
+			}
+			for (const auto& script : it->second) {
+				const auto* object = script.get();
+				for (auto* info = object ? object->GetTypeInfo() : nullptr; info; info = info->GetParent()) {
+					// (2.15, test 11/12) the game's own alias types declare these events empty: only the mod's scripts count
+					const char* typeName = info->GetName();
+					if (typeName && (_stricmp(typeName, "ReferenceAlias") == 0 || _stricmp(typeName, "Alias") == 0)) {
+						break;
+					}
+					const auto* funcs = info->GetMemberFuncIter();
+					for (std::uint32_t i = 0; funcs && i < info->GetNumMemberFuncs(); ++i) {
+						if (!funcs[i].func) {
+							continue;
+						}
+						const std::string_view fn{ funcs[i].func->GetName().c_str() };
+						if (_stricmp(fn.data(), "OnObjectEquipped") == 0 || _stricmp(fn.data(), "OnObjectUnequipped") == 0) {
+							return true;
+						}
+					}
+				}
+			}
+			return false;
+		}
+
+		// (2.15, docs/PLANO-2.15.md) the plugins other than the game and this mod that hold the follower now: quests with
+		// them in an alias, the AI package running, the default outfit. "plugin:alias|plugin:package|...", "" when none
+		RE::BSFixedString TugSource(RE::StaticFunctionTag*, RE::Actor* a_actor)
+		{
+			if (!a_actor) {
+				return ""sv;
+			}
+			std::vector<std::string> out;
+			std::string_view own;
+			if (const auto* base = a_actor->GetActorBase()) {
+				if (const auto* baseFile = base->GetFile(0)) {
+					own = baseFile->fileName;
+				}
+			}
+			if (const auto* xAliases = a_actor->extraList.GetByType<RE::ExtraAliasInstanceArray>()) {
+				RE::BSReadLockGuard guard{ xAliases->lock };
+				for (const auto* inst : xAliases->aliases) {
+					if (inst && inst->quest) {
+						AddFile(out, inst->quest, AliasWatchesGear(inst->alias) ? "alias-eq"sv : "alias"sv, own);
+					}
+				}
+			}
+			AddFile(out, a_actor->GetCurrentPackage(), "package"sv, own);
+			if (const auto* npc = a_actor->GetActorBase(); npc && npc->defaultOutfit) {
+				AddFile(out, npc->defaultOutfit, "outfit"sv, own);
+			}
+			std::string joined;
+			for (const auto& one : out) {
+				if (!joined.empty()) {
+					joined += '|';
+				}
+				joined += one;
+			}
+			return joined;
+		}
+
+		// (2.15) the MCM's list of mods: a plugin's name as its file spells it, without the extension. The game keeps one
+		// spelling per text whatever the case ("fae_rivaltest.esp" came back for FAE_RivalTest.esp); a name without the
+		// extension is new text, so it keeps the file's own spelling. "" when no loaded plugin has that name
+		RE::BSFixedString PluginTitle(RE::StaticFunctionTag*, RE::BSFixedString a_plugin)
+		{
+			const std::string_view want{ a_plugin.c_str() ? a_plugin.c_str() : "" };
+			auto* dh = RE::TESDataHandler::GetSingleton();
+			if (want.empty() || !dh) {
+				return ""sv;
+			}
+			for (const auto* file : dh->files) {
+				if (!file) {
+					continue;
+				}
+				const std::string_view name{ file->fileName };
+				if (name.size() == want.size() && std::equal(name.begin(), name.end(), want.begin(), [](char a, char b) { return std::tolower(static_cast<unsigned char>(a)) == std::tolower(static_cast<unsigned char>(b)); })) {
+					const auto dot = name.rfind('.');
+					return std::string{ dot == std::string_view::npos ? name : name.substr(0, dot) };
+				}
+			}
+			return ""sv;
+		}
+	}
+
 	bool Register(RE::BSScript::IVirtualMachine* a_vm)
 	{
 		// default flag: run on the next frame like any native that isn't marked thread-safe
 		a_vm->RegisterFunction("ApiVersion", kScript, ApiVersion, true);  // a constant: safe from any thread, no frame wait
 		a_vm->RegisterFunction("LoadOrderSig", kScript, LoadOrderSig);
+		a_vm->RegisterFunction("TugSource", kScript, TugSource);
+		a_vm->RegisterFunction("PluginTitle", kScript, PluginTitle);
 		a_vm->RegisterFunction("TomeSpells", kScript, TomeSpells);
 		a_vm->RegisterFunction("ScanRecipes", kScript, ScanRecipes);
 		a_vm->RegisterFunction("TemperPieces", kScript, TemperPieces);
