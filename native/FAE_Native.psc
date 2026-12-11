@@ -6,7 +6,7 @@ Scriptname FAE_Native Hidden
 ; the functions' version this script was written for: the DLL's ApiVersion() must be the same (an old script with a new
 ; DLL, or the other way round, is never mixed)
 Int Function ExpectedApi() Global
-	Return 14
+	Return 15
 EndFunction
 
 ; the DLL is loaded and speaks this script's version. SKSE answers -1 for a plugin that isn't loaded, so the native
