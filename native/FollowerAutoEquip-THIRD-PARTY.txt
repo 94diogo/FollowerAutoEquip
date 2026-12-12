@@ -63,3 +63,9 @@ As an exception, if, as a result of your compiling your source code, portions
 of this Software are embedded into a machine-executable object form of such
 source code, you may redistribute such embedded portions in such object form
 without including the above copyright and permission notices.
+
+Credits
+
+- Follower Tactics by Whocares66 (GPL-3.0, github.com/Whocares66-Dev/SkyrimFollowerTactics): its notes on how the game's
+  combat AI works guided 2.16's staff charge fix, the spells the AI never casts, the self cast that puts out a running
+  effect, and the base game's boss forms.

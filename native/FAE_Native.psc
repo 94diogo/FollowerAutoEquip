@@ -6,7 +6,7 @@ Scriptname FAE_Native Hidden
 ; the functions' version this script was written for: the DLL's ApiVersion() must be the same (an old script with a new
 ; DLL, or the other way round, is never mixed)
 Int Function ExpectedApi() Global
-	Return 18
+	Return 19
 EndFunction
 
 ; the DLL is loaded and speaks this script's version. SKSE answers -1 for a plugin that isn't loaded, so the native
@@ -66,6 +66,10 @@ Int Function FilledGemCount(ObjectReference akOwner) Global Native
 ; value (what casts and hits spend while it is worn) and on the item (what it keeps once taken off, what
 ; WornObject.GetItemCharge reads). False: no worn weapon in that hand
 Bool Function SetWornCharge(Actor akActor, Int aiHand, Float afCharge) Global Native
+; (2.16) a weapon akActor carries but does not wear (a staff the game put away once empty): how much charge its emptiest
+; copy lacks (0: none carried, or all full), and afEnergy added to that copy, up to its most (False: no copy to fill)
+Float Function CarriedChargeRoom(Actor akActor, Form akItem) Global Native
+Bool Function AddCarriedCharge(Actor akActor, Form akItem, Float afEnergy, Int aiHand) Global Native
 ; (2.14, DLL item 11) the gift keys the DLL follows for the trade window's click (keyboard scan code, SKSE gamepad code),
 ; and whether the click is on. With Follower Equip Control loaded the click stays off (ClickEquipOn False)
 Function SetGiftKeys(Int aiKeyboard, Int aiGamepad, Bool abOn) Global Native
@@ -138,3 +142,31 @@ EndFunction
 
 ; FAE_Party.BuildAlchemy: the playable ingredients with one of these effects, never akExclude, in the game's order
 Form[] Function IngredientsWithEffects(MagicEffect[] akEffects, Form akExclude) Global Native
+
+; (2.16) FAE_Controller.ForgetSpell: the spell stays out of the fights of this session (the combat list was made before)
+Function ForgotSpell(Actor akActor, Spell akSpell) Global Native
+; (2.16) taken off the forgotten list again (a tome taught it again)
+Function RememberSpell(Actor akActor, Spell akSpell) Global Native
+; (2.16) after an equip in a fight: the combat AI makes its list again. False when no fight's list was there
+Bool Function RefreshCombatList(Actor akActor) Global Native
+; (2.16) 1 the combat AI may cast it; 0 never (Soul Trap, Detect Life, Calm...); 2 a hostile spell on the caster (Fire Storm)
+Int Function SpellAiUse(Spell akSpell) Global Native
+; (2.16) the carry limit the game applies, its perk entries included (GetActorValue("CarryWeight") misses them)
+Float Function CarryLimit(Actor akActor) Global Native
+; (2.16) a boss by the game's records: a dungeon's Boss reference, a dragon, a dragon priest, a named boss
+Bool Function IsBoss(Actor akActor) Global Native
+
+; (2.16) the carry limit to weigh against: the game's own (perk entries included) with the DLL, CarryWeight without it
+Float Function CarryCap(Actor akActor) Global
+	If akActor && Ok()
+		Float v = CarryLimit(akActor)
+		If v > 0.0
+			Return v
+		EndIf
+	EndIf
+	Return akActor.GetActorValue("CarryWeight")
+EndFunction
+
+; (2.16) puts on akItem's best copy (enchanted first, then the most tempered) when the follower has a plain one too.
+; False: nothing to choose, EquipItem as before
+Bool Function EquipBestCopy(Actor akActor, Form akItem) Global Native

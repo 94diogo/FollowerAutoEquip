@@ -7,6 +7,10 @@
 #include <charconv>
 #include <chrono>
 #include <optional>
+#include <span>
+#include <array>
+#include <cstring>
+#include <vector>
 #include <mutex>
 #include <unordered_map>
 #include <unordered_set>
@@ -204,6 +208,131 @@ namespace fae::combat
 			return false;
 		}
 
+		// ---------------------------------------------------------------- (2.16) spells the AI would waste
+		//
+		// How the game's AI treats these, checked here only for the followers FAE looks after:
+		// - a self cast whose effect dispels by keyword puts out an effect already running on the caster (two cloaks put each
+		//   other out, and the follower recasts them in turn): held back while the other runs;
+		// - every hostile effect spares the target by its own conditions (a paralysis on an automaton, a drain on the undead):
+		//   the cast would do nothing;
+		// - a spell FAE made the follower forget in this session: the combat list was made at the fight's start.
+
+		std::unordered_map<RE::FormID, std::unordered_set<RE::FormID>> g_forgotten;  // actor -> spells forgotten since the load
+		std::unordered_set<std::uint64_t>                              g_heldLogged;  // (actor, spell) held back, once each in the log
+
+		bool Told(RE::Actor* a_actor)
+		{
+			std::scoped_lock l{ g_lock };
+			return a_actor && g_masks.contains(a_actor->GetFormID());
+		}
+
+		void LogHeldOnce(RE::Actor* a_actor, RE::TESForm* a_item, std::uint32_t a_why, const char* a_text)
+		{
+			const auto key = (static_cast<std::uint64_t>(a_actor->GetFormID()) << 32) | (a_item->GetFormID() ^ (a_why << 28));
+			bool       first = false;
+			{
+				std::scoped_lock l{ g_lock };
+				first = g_heldLogged.insert(key).second;
+			}
+			if (first) {
+				spdlog::info("held back: {:08X} won't cast {} ({})", a_actor->GetFormID(), a_item->GetName(), a_text);
+			}
+		}
+
+		// the effect running on the actor that casting a_magic on themself would put out, or null
+		const RE::EffectSetting* WouldDispel(RE::Actor* a_actor, RE::MagicItem* a_magic)
+		{
+			if (a_magic->GetDelivery() != RE::MagicSystem::Delivery::kSelf) {
+				return nullptr;
+			}
+			std::vector<const RE::BGSKeyword*> dispels;
+			for (const auto* eff : a_magic->effects) {
+				const auto* mgef = eff ? eff->baseEffect : nullptr;
+				if (!mgef || !mgef->data.flags.all(RE::EffectSetting::EffectSettingData::Flag::kDispelWithKeywords)) {
+					continue;
+				}
+				for (std::uint32_t k = 0; k < mgef->numKeywords; ++k) {
+					if (mgef->keywords[k]) {
+						dispels.push_back(mgef->keywords[k]);
+					}
+				}
+			}
+			if (dispels.empty()) {
+				return nullptr;
+			}
+			auto* target = a_actor->AsMagicTarget();
+			if (!target) {
+				return nullptr;
+			}
+			// the game's own walk (combat AI threads run beside the main thread, which adds and ends effects); only plain
+			// data leaves the callback
+			const RE::EffectSetting* found = nullptr;
+			target->VisitActiveEffects([&](RE::ActiveEffect* a_active) {
+				if (!a_active || a_active->spell == a_magic || !a_active->effect || !a_active->effect->baseEffect) {
+					return RE::BSContainer::ForEachResult::kContinue;
+				}
+				if (a_active->flags.any(RE::ActiveEffect::Flag::kInactive, RE::ActiveEffect::Flag::kDispelled)) {
+					return RE::BSContainer::ForEachResult::kContinue;
+				}
+				const auto* base = a_active->effect->baseEffect;
+				for (const auto* kw : dispels) {
+					if (base->HasKeyword(kw)) {
+						found = base;
+						return RE::BSContainer::ForEachResult::kStop;
+					}
+				}
+				return RE::BSContainer::ForEachResult::kContinue;
+			});
+			return found;
+		}
+
+
+		// true: every hostile effect's conditions spare the target (asked as the game asks when it lands: the target as the
+		// subject, the caster as the target; the spell's own entry and the effect record both)
+		bool SparedByConditions(RE::MagicItem* a_magic, RE::Actor* a_caster, RE::Actor* a_target)
+		{
+			bool anyHostile = false;
+			for (auto* eff : a_magic->effects) {
+				auto* mgef = eff ? eff->baseEffect : nullptr;
+				if (!mgef || !mgef->IsHostile()) {
+					continue;
+				}
+				anyHostile = true;
+				const bool entry = !eff->conditions.head || eff->conditions.IsTrue(a_target, a_caster);
+				const bool record = !mgef->conditions.head || mgef->conditions.IsTrue(a_target, a_caster);
+				if (entry && record) {
+					return false;
+				}
+			}
+			return anyHostile;
+		}
+
+		// false: a spell of the follower's FAE knows the cast would waste (the reasons above)
+		bool WorthCasting(RE::Actor* a_actor, RE::CombatController* a_controller, RE::TESForm* a_item)
+		{
+			auto* magic = a_item ? a_item->As<RE::MagicItem>() : nullptr;
+			if (!a_actor || !magic || !Told(a_actor)) {
+				return true;
+			}
+			if (const auto* spell = a_item->As<RE::SpellItem>(); spell && spell->GetSpellType() == RE::MagicSystem::SpellType::kSpell) {
+				std::scoped_lock l{ g_lock };
+				const auto it = g_forgotten.find(a_actor->GetFormID());
+				if (it != g_forgotten.end() && it->second.contains(spell->GetFormID())) {
+					return false;  // logged when it was forgotten
+				}
+			}
+			if (const auto* running = WouldDispel(a_actor, magic)) {
+				LogHeldOnce(a_actor, a_item, 1, running->GetFullName());
+				return false;
+			}
+			auto target = a_controller->targetHandle.get();
+			if (target && SparedByConditions(magic, a_actor, target.get())) {
+				LogHeldOnce(a_actor, a_item, 2, "the target is immune to it");
+				return false;
+			}
+			return true;
+		}
+
 		// one original per vtable (the slot may differ between the spell kinds)
 		template <std::size_t N>
 		struct CheckShouldEquip
@@ -218,6 +347,9 @@ namespace fae::combat
 				}
 				auto attacker = a_controller->attackerHandle.get();
 				if (!Allowed(attacker.get(), a_this->item)) {
+					return false;
+				}
+				if (!WorthCasting(attacker.get(), a_controller, a_this->item)) {
 					return false;
 				}
 				if constexpr (N == 8 || N == 12) {
@@ -283,8 +415,8 @@ namespace fae::combat
 				if (!mgef || mgef->IsDetrimental() || mgef->data.primaryAV != RE::ActorValue::kHealth) {
 					continue;
 				}
-				const auto arch = mgef->GetArchetype();
-				if (arch != RE::EffectArchetypes::ArchetypeID::kValueModifier && arch != RE::EffectArchetypes::ArchetypeID::kPeakValueModifier) {
+				// (2.16) a peak value modifier (Fortify Health) raises the maximum, it heals nothing: before, it counted as a big heal
+				if (mgef->GetArchetype() != RE::EffectArchetypes::ArchetypeID::kValueModifier) {
 					continue;
 				}
 				const float dur = eff->effectItem.duration > 0 ? static_cast<float>(eff->effectItem.duration) : 1.0f;
@@ -302,7 +434,9 @@ namespace fae::combat
 				if (!mgef || !mgef->IsDetrimental() || mgef->data.primaryAV != RE::ActorValue::kHealth) {
 					continue;
 				}
-				const float dur = eff->effectItem.duration > 0 ? static_cast<float>(eff->effectItem.duration) : 1.0f;
+				// (2.16) a concentration spell counts 3 s, as the game counts it; before, 1 s
+				const float dur = eff->effectItem.duration > 0 ? static_cast<float>(eff->effectItem.duration) :
+				                  (a_spell->GetCastingType() == RE::MagicSystem::CastingType::kConcentration ? 3.0f : 1.0f);
 				float dmg = eff->effectItem.magnitude * dur;
 				if (a_target && mgef->data.resistVariable != RE::ActorValue::kNone) {
 					// the target's resistance to this element: a weakness (below 0) makes it count more
@@ -381,7 +515,15 @@ namespace fae::combat
 					{
 						auto target = a_controller->targetHandle.get();
 						power = DamageAgainst(spell, target.get());
-						weight += power / 30.0f;
+						// (2.16) the strongest spell is wanted less as the magicka runs out: with less than three casts of it left
+						// the boost shrinks, and a cheaper spell takes over (before, the Mage spent everything on the dearest one)
+						float      room = 1.0f;
+						const auto cost = spell->CalculateMagickaCost(actor);
+						if (cost > 0.0f) {
+							const float left = actor->AsActorValueOwner()->GetActorValue(RE::ActorValue::kMagicka);
+							room = std::clamp(left / (cost * 3.0f), 0.25f, 1.0f);
+						}
+						weight += power / 30.0f * room;
 						break;
 					}
 				case Boost::kSummon:
@@ -1188,6 +1330,318 @@ namespace fae::combat
 			spdlog::info("stand up: {:08X} bleeding out now {}", a_actor->GetFormID(), a_actor->IsBleedingOut());
 			return !a_actor->IsBleedingOut();
 		}
+
+		// (2.16) FAE_Controller.ForgetSpell: the combat list was made at the fight's start, so the spell stays out of it
+		// until the next load (the list made after it no longer has it)
+		void ForgotSpell(RE::StaticFunctionTag*, RE::Actor* a_actor, RE::SpellItem* a_spell)
+		{
+			if (!a_actor || !a_spell) {
+				return;
+			}
+			{
+				std::scoped_lock l{ g_lock };
+				g_forgotten[a_actor->GetFormID()].insert(a_spell->GetFormID());
+			}
+			spdlog::info("forgotten: {:08X} won't cast {:08X} {} again in this session's fights", a_actor->GetFormID(), a_spell->GetFormID(), a_spell->GetName());
+		}
+
+		// (2.16) a forgotten spell taught again (a tome): the AI may cast it again
+		void RememberSpell(RE::StaticFunctionTag*, RE::Actor* a_actor, RE::SpellItem* a_spell)
+		{
+			if (!a_actor || !a_spell) {
+				return;
+			}
+			std::scoped_lock l{ g_lock };
+			if (const auto it = g_forgotten.find(a_actor->GetFormID()); it != g_forgotten.end()) {
+				it->second.erase(a_spell->GetFormID());
+			}
+		}
+
+		// (2.16) after an equip in a fight: the combat AI makes its list again (the flag its own
+		// update reads, inventory+0x1C4). True when a fight's list was there to flag
+		bool RefreshCombatList(RE::StaticFunctionTag*, RE::Actor* a_actor)
+		{
+			if (!a_actor || a_actor->IsPlayerRef()) {
+				return false;
+			}
+			auto* controller = a_actor->GetActorRuntimeData().combatController;
+			auto* inventory = controller ? controller->inventory : nullptr;
+			if (!inventory || inventory->parentController != controller) {
+				return false;
+			}
+			inventory->dirty = true;
+			return true;
+		}
+
+		// (2.16) what the AI does with a spell: 1 it may cast it, 0 never (Soul Trap, Detect Life, Telekinesis, Calm, Fear and
+		// the like: the game's combat AI has no use for them), 2 a hostile spell on the caster (Fire Storm and its kind: the
+		// game never casts those), as the game's own table of combat spells has it. A heal on someone else counts as
+		// cast: the AI doesn't, but FAE's own after-fight heal does
+		std::int32_t SpellAiUse(RE::StaticFunctionTag*, RE::SpellItem* a_spell)
+		{
+			if (!a_spell) {
+				return 0;
+			}
+			using A = RE::EffectArchetypes::ArchetypeID;
+			const bool self = a_spell->GetDelivery() == RE::MagicSystem::Delivery::kSelf;
+			bool       any = false;
+			bool       hostileSelf = false;
+			for (const auto* eff : a_spell->effects) {
+				const auto* mgef = eff ? eff->baseEffect : nullptr;
+				if (!mgef) {
+					continue;
+				}
+				const auto arch = mgef->GetArchetype();
+				switch (arch) {
+				case A::kSoulTrap:
+				case A::kDetectLife:
+				case A::kTelekinesis:
+				case A::kNightEye:
+				case A::kCalm:
+				case A::kDemoralize:
+				case A::kFrenzy:
+				case A::kRally:
+				case A::kEtherealize:
+				case A::kSlowTime:
+					continue;
+				default:
+					break;
+				}
+				if (mgef->IsHostile() && self) {
+					hostileSelf = true;
+					continue;
+				}
+				if (!mgef->IsHostile() && self && (arch == A::kValueModifier || arch == A::kPeakValueModifier || arch == A::kDualValueModifier)) {
+					const auto av = mgef->data.primaryAV;
+					if (av != RE::ActorValue::kHealth && av != RE::ActorValue::kMagicka && av != RE::ActorValue::kStamina &&
+						av != RE::ActorValue::kWardPower && av != RE::ActorValue::kDamageResist) {
+						continue;  // Waterbreathing, Fortify a skill on oneself and the like
+					}
+				}
+				any = true;
+			}
+			if (any) {
+				return 1;
+			}
+			return hostileSelf ? 2 : 0;
+		}
+
+		// (2.16) a boss by the game's records, at any level (FAE_Party.BossByRecord): a dungeon's Boss reference (location ref
+		// type Skyrim.esm 000130F7, the one HasRefType reads), a dragon (ActorTypeDragon), a dragon priest, Dawnguard's boss
+		// keyword, a named boss of the base game and its add-ons
+		bool IsBoss(RE::StaticFunctionTag*, RE::Actor* a_actor)
+		{
+			if (!a_actor || a_actor->IsPlayerRef()) {
+				return false;
+			}
+			struct Forms
+			{
+				std::vector<RE::TESRace*> priests;
+				std::vector<const RE::TESActorBase*> named;
+				RE::BGSKeyword*           dragon{ nullptr };
+				RE::BGSKeyword*           dawnguardBoss{ nullptr };
+				RE::BGSLocationRefType*   boss{ nullptr };
+			};
+			static const Forms forms = [] {
+				Forms f;
+				auto* data = RE::TESDataHandler::GetSingleton();
+				if (!data) {
+					return f;
+				}
+				for (const auto& [id, file] : std::initializer_list<std::pair<RE::FormID, std::string_view>>{ { 0x131EF, "Skyrim.esm"sv }, { 0x3911A, "Dragonborn.esm"sv } }) {
+					if (auto* race = data->LookupForm<RE::TESRace>(id, file)) {
+						f.priests.push_back(race);
+					}
+				}
+				constexpr std::pair<RE::FormID, std::string_view> kNamed[] = {
+					{ 0x1E7D7, "Skyrim.esm"sv },      // Ancano
+					{ 0x1B07C, "Skyrim.esm"sv },      // Mercer Frey
+					{ 0x1BB28, "Skyrim.esm"sv },      // Jyrik Gauldurson
+					{ 0xAB6FF, "Skyrim.esm"sv },      // Mikrul Gauldurson
+					{ 0xA6842, "Skyrim.esm"sv },      // Sigdis Gauldurson
+					{ 0xC1908, "Skyrim.esm"sv },      // Red Eagle
+					{ 0x9CB66, "Skyrim.esm"sv },      // Malkoran
+					{ 0xEBE2E, "Skyrim.esm"sv },      // Malkoran's shade
+					{ 0x45F78, "Skyrim.esm"sv },      // Orchendor
+					{ 0x28AD3, "Skyrim.esm"sv },      // Malyn Varen
+					{ 0x4D246, "Skyrim.esm"sv },      // the Caller
+					{ 0x3788, "Dawnguard.esm"sv },    // Vyrthur
+					{ 0x1A73E, "Dawnguard.esm"sv },   // the Soul Cairn Reaper
+					{ 0x15401, "Dawnguard.esm"sv },   // the Forgemaster and its tiers
+					{ 0x15C45, "Dawnguard.esm"sv },
+					{ 0x15C47, "Dawnguard.esm"sv },
+					{ 0x15C48, "Dawnguard.esm"sv },
+					{ 0x3BA7, "Dawnguard.esm"sv },    // Harkon and his combat forms
+					{ 0xEC1C, "Dawnguard.esm"sv },
+					{ 0xEC8A, "Dawnguard.esm"sv },
+					{ 0x1A93D, "Dawnguard.esm"sv },
+					{ 0x1FB98, "Dragonborn.esm"sv },  // Miraak's final fight
+					{ 0x1A373, "Dragonborn.esm"sv },  // Haknir
+					{ 0x285C3, "Dragonborn.esm"sv },  // the Ebony Warrior
+					{ 0x19665, "Dragonborn.esm"sv },  // Karstaag
+				};
+				for (const auto& [id, file] : kNamed) {
+					if (auto* npc = data->LookupForm<RE::TESNPC>(id, file)) {
+						f.named.push_back(npc);
+					}
+				}
+				f.dragon = data->LookupForm<RE::BGSKeyword>(0x35D59, "Skyrim.esm"sv);
+				f.dawnguardBoss = data->LookupForm<RE::BGSKeyword>(0x1269F, "Dawnguard.esm"sv);
+				f.boss = data->LookupForm<RE::BGSLocationRefType>(0x130F7, "Skyrim.esm"sv);
+				return f;
+			}();
+			if (const auto* race = a_actor->GetRace(); race && std::ranges::find(forms.priests, race) != forms.priests.end()) {
+				return true;
+			}
+			if ((forms.dragon && a_actor->HasKeyword(forms.dragon)) || (forms.dawnguardBoss && a_actor->HasKeyword(forms.dawnguardBoss))) {
+				return true;
+			}
+			const auto named = [](const RE::TESActorBase* a_base) {
+				return a_base && std::ranges::find(forms.named, a_base) != forms.named.end();
+			};
+			if (named(a_actor->GetActorBase())) {
+				return true;
+			}
+			if (const auto* leveled = a_actor->extraList.GetByType<RE::ExtraLeveledCreature>(); leveled && named(leveled->originalBase)) {
+				return true;
+			}
+			const auto* type = a_actor->extraList.GetByType<RE::ExtraLocationRefType>();
+			return forms.boss && type && type->locRefType == forms.boss;
+		}
+
+		// (2.16) the game's EquipItem with no copy named puts on the plain copy first: a follower with a plain copy and a
+		// tempered or enchanted one of the same item (a gift) wore the plain one. This puts on the best copy instead (an
+		// enchantment first, then the most tempered). False: nothing to choose (one copy, no copy better than plain): the
+		// caller uses EquipItem as before. The removal lock is never set (it would stay in the save)
+		bool EquipBestCopy(RE::StaticFunctionTag*, RE::Actor* a_actor, RE::TESForm* a_item)
+		{
+			auto* bound = a_item ? a_item->As<RE::TESBoundObject>() : nullptr;
+			if (!a_actor || !bound || a_actor->IsPlayerRef()) {
+				return false;
+			}
+			auto inv = a_actor->GetInventory([bound](RE::TESBoundObject& a_obj) { return &a_obj == bound; });
+			const auto it = inv.find(bound);
+			if (it == inv.end() || it->second.first < 2 || !it->second.second || !it->second.second->extraLists) {
+				return false;
+			}
+			RE::ExtraDataList* best = nullptr;
+			float              bestHealth = 1.0f;
+			bool               bestEnch = false;
+			for (auto* xl : *it->second.second->extraLists) {
+				if (!xl) {
+					continue;
+				}
+				const bool ench = xl->HasType(RE::ExtraDataType::kEnchantment);
+				float      health = 1.0f;
+				if (const auto* xh = xl->GetByType<RE::ExtraHealth>()) {
+					health = xh->health;
+				}
+				if ((ench && !bestEnch) || (ench == bestEnch && health > bestHealth)) {
+					best = xl;
+					bestHealth = health;
+					bestEnch = ench;
+				}
+			}
+			if (!best) {
+				return false;  // only plain copies: EquipItem picks one of them anyway
+			}
+			if (best->HasType(RE::ExtraDataType::kWorn)) {
+				return true;  // already on (a weapon: in the right hand)
+			}
+			if (best->HasType(RE::ExtraDataType::kWornLeft)) {
+				// the best copy is in the left hand: a weapon asked for the right gets EquipItem as before (moving it
+				// would empty the left hand); a piece of armor is on already
+				return !bound->IsWeapon();
+			}
+
+			RE::ActorEquipManager::GetSingleton()->EquipObject(a_actor, bound, best, 1, nullptr, true, false, false, false);
+			spdlog::info("best copy: {:08X} puts on the {} copy of {}", a_actor->GetFormID(), bestEnch ? "enchanted" : "tempered", bound->GetName());
+			return true;
+		}
+
+		// (2.16) the carry limit the game applies: its "Get Max Carry Weight" perk entry included (CarryWeight alone misses it)
+		float CarryLimit(RE::StaticFunctionTag*, RE::Actor* a_actor)
+		{
+			return a_actor ? a_actor->GetTotalCarryWeight() : 0.0f;
+		}
+	}
+
+	// ---------------------------------------------------------------- (2.16) a staff's charge, counted with its user's perks
+	//
+	// When the game counts
+	// an actor's items for the combat list (SetItemCount 44884; its copy inlined in the rebuild, 44879), a staff whose charge
+	// is below its enchantment's cost WITHOUT perks is left out, though a use costs less with them (Serana's Rahgot's Staff:
+	// ignored at 238 charge, a use 125). Both calls are rewritten to pass the actor whose list it is. Only a call
+	// instruction (E8) is taken: anything else at the site is another mod's patch, left alone.
+	namespace staff
+	{
+		using CostFn = float (*)(RE::MagicItem*, RE::Actor*);
+		std::array<CostFn, 2> g_before{};
+
+		template <std::size_t Site>
+		float UseCost(RE::MagicItem* a_ench, RE::Actor* a_caster, RE::CombatInventory* a_inventory)
+		{
+			RE::NiPointer<RE::Actor> actor;
+			if (auto* controller = a_inventory ? a_inventory->parentController : nullptr; controller && controller->inventory == a_inventory) {
+				actor = controller->attackerHandle.get();
+			}
+			return g_before[Site](a_ench, actor ? actor.get() : a_caster);
+		}
+
+		// a stub between the site's call and UseCost: the inventory into r8 (as the site keeps it), then a jump
+		void* MakeStub(std::span<const std::uint8_t> a_load, std::uintptr_t a_target)
+		{
+			constexpr std::array<std::uint8_t, 2> kMovRax{ 0x48, 0xB8 };  // mov rax, imm64
+			constexpr std::array<std::uint8_t, 2> kJmpRax{ 0xFF, 0xE0 };  // jmp rax
+			const std::size_t size = a_load.size() + kMovRax.size() + sizeof(a_target) + kJmpRax.size();
+			auto*             code = static_cast<std::uint8_t*>(SKSE::GetTrampoline().allocate(size));
+			auto*             at = code;
+			std::memcpy(at, a_load.data(), a_load.size());
+			at += a_load.size();
+			std::memcpy(at, kMovRax.data(), kMovRax.size());
+			at += kMovRax.size();
+			std::memcpy(at, &a_target, sizeof(a_target));
+			at += sizeof(a_target);
+			std::memcpy(at, kJmpRax.data(), kJmpRax.size());
+			return code;
+		}
+
+		template <std::size_t Site>
+		bool Rewrite(const char* a_what, REL::RelocationID a_function, REL::VariantOffset a_offset, std::span<const std::uint8_t> a_load)
+		{
+			const REL::Relocation<std::uintptr_t> site{ a_function, a_offset };
+			const auto*                           bytes = reinterpret_cast<const std::uint8_t*>(site.address());
+			if (bytes[0] != 0xE8) {
+				spdlog::warn("staff charge: the {} site is not a call (another mod's patch?): left alone", a_what);
+				return false;
+			}
+			std::int32_t rel = 0;
+			std::memcpy(&rel, bytes + 1, sizeof(rel));
+			const auto target = site.address() + 5 + static_cast<std::intptr_t>(rel);
+			// a call already sent outside the game's code: another plugin's patch (one with the same fix).
+			// Chained, its thunk would run inside UseCost with another frame: left to it
+			const auto& text = REL::Module::get().segment(REL::Segment::textx);
+			if (target < text.address() || target >= text.address() + text.size()) {
+				spdlog::warn("staff charge: the {} site is already patched by another plugin: left to it", a_what);
+				return false;
+			}
+			g_before[Site] = reinterpret_cast<CostFn>(target);
+
+			SKSE::GetTrampoline().write_call<5>(site.address(), reinterpret_cast<std::uintptr_t>(MakeStub(a_load, reinterpret_cast<std::uintptr_t>(&UseCost<Site>))));
+			return true;
+		}
+
+		void Install()
+		{
+			// SetItemCount keeps the inventory in rbp at its call; the rebuild keeps it on its frame, at [rbp + disp32]
+			constexpr std::array<std::uint8_t, 3> kFromRbp{ 0x49, 0x89, 0xE8 };  // mov r8, rbp
+			std::array<std::uint8_t, 7>           fromFrame{ 0x4C, 0x8B, 0x85, 0, 0, 0, 0 };  // mov r8, [rbp + disp32]
+			const auto                            disp = static_cast<std::int32_t>(REL::VariantOffset(0x140, 0xD0, 0).offset());
+			std::memcpy(fromFrame.data() + 3, &disp, sizeof(disp));
+			const bool count = Rewrite<0>("item count", REL::RelocationID(43653, 44884), REL::VariantOffset(0x4B, 0x43, 0), kFromRbp);
+			const bool rebuild = Rewrite<1>("rebuild", REL::RelocationID(43648, 44879), REL::VariantOffset(0x56F, 0x2CA, 0), fromFrame);
+			spdlog::info("staff charge: the combat list counts a staff's charge with its user's perks ({} of 2 sites)", static_cast<int>(count) + static_cast<int>(rebuild));
+		}
 	}
 
 	void Install()
@@ -1223,6 +1677,7 @@ namespace fae::combat
 		HookScore<3, Boost::kArmor>(VTABLE_CombatInventoryItemMagicT_CombatInventoryItemMagic_CombatMagicCasterArmor_);
 		HookScore<4, Boost::kWard>(VTABLE_CombatInventoryItemMagicT_CombatInventoryItemMagic_CombatMagicCasterWard_);
 		spdlog::info("best spell: damage, summon, armor and ward scores hooked; summons capped at the game's limit");
+		staff::Install();
 	}
 
 	void RegisterSinks()
@@ -1263,6 +1718,8 @@ namespace fae::combat
 		g_members.clear();
 		g_swapped.clear();
 		g_told.clear();
+		g_forgotten.clear();
+		g_heldLogged.clear();
 		++g_gen;
 	}
 
@@ -1281,6 +1738,15 @@ namespace fae::combat
 		a_vm->RegisterFunction("HasEquipRestriction", kScript, HasEquipRestriction, true);  // static data: any thread
 		a_vm->RegisterFunction("EquipRestricted", kScript, EquipRestricted);  // reads the inventory and effects: on the main thread
 		a_vm->RegisterFunction("StandUp", kScript, StandUp);  // the actor's life state: on the main thread
+		a_vm->RegisterFunction("ForgotSpell", kScript, ForgotSpell, true);              // a set under its lock: any thread
+		a_vm->RegisterFunction("RememberSpell", kScript, RememberSpell, true);          // a set under its lock: any thread
+		a_vm->RegisterFunction("RefreshCombatList", kScript, RefreshCombatList);        // the combat controller: on the main thread
+		a_vm->RegisterFunction("SpellAiUse", kScript, SpellAiUse, true);                // static data: any thread
+		a_vm->RegisterFunction("CarryLimit", kScript, CarryLimit);                      // perk entries: on the main thread
+		a_vm->RegisterFunction("IsBoss", kScript, IsBoss);                              // the actor's extra data: on the main thread
+		a_vm->RegisterFunction("EquipBestCopy", kScript, EquipBestCopy);                // the inventory and the equip: on the main thread
+
+
 		return true;
 	}
 }

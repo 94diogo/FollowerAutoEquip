@@ -6,6 +6,10 @@
 #include <cmath>
 #include <vector>
 
+#ifdef GetObject  // windows.h maps it to GetObjectA
+#	undef GetObject
+#endif
+
 // Stage 2 of docs/ANALISE-DLL-HIBRIDO.md, the loot of the bodies:
 //
 // 3. A body turned to ash (a disintegration, a vampire's or a mod's ash pile): the body is hidden and an ash pile stands
@@ -597,10 +601,37 @@ namespace fae::loot
 	{
 		// ---------------------------------------------------------------- (after 2.14.5) soul gems, one by one
 
-		// FAE_Controller.SoulEnergy: the charge a soul gives a weapon
+		// FAE_Controller.SoulEnergy: the charge a soul gives a weapon. (2.16) The game's own value first (iSoulLevelValue*:
+		// a mod may change them), the base game's below
 		float SoulCharge(RE::SOUL_LEVEL a_level)
 		{
+			const char* name = nullptr;
 			switch (a_level) {
+			case RE::SOUL_LEVEL::kPetty:
+				name = "iSoulLevelValuePetty";
+				break;
+			case RE::SOUL_LEVEL::kLesser:
+				name = "iSoulLevelValueLesser";
+				break;
+			case RE::SOUL_LEVEL::kCommon:
+				name = "iSoulLevelValueCommon";
+				break;
+			case RE::SOUL_LEVEL::kGreater:
+				name = "iSoulLevelValueGreater";
+				break;
+			case RE::SOUL_LEVEL::kGrand:
+				name = "iSoulLevelValueGrand";
+				break;
+			default:
+				break;
+			}
+			if (auto* settings = name ? RE::GameSettingCollection::GetSingleton() : nullptr) {
+				if (auto* setting = settings->GetSetting(name); setting && setting->GetInteger() > 0) {
+					return static_cast<float>(setting->GetInteger());
+				}
+			}
+			switch (a_level) {
+
 			case RE::SOUL_LEVEL::kPetty:
 				return 250.0f;
 			case RE::SOUL_LEVEL::kLesser:
@@ -742,11 +773,101 @@ namespace fae::loot
 					const auto now = owner->GetActorValue(av);
 					if (a_charge > now) {
 						owner->RestoreActorValue(av, a_charge - now);
+						// (2.16, test 12/12) the actor value's base is the charge the weapon had when put on, and a restore
+						// only takes back what was spent: a staff put on nearly empty stayed nearly empty. The base is
+						// raised by what is still missing (setav does the same)
+						if (const auto after = owner->GetActorValue(av); after < a_charge) {
+							owner->SetBaseActorValue(av, owner->GetBaseActorValue(av) + (a_charge - after));
+						}
 					}
 					return true;
 				}
 			}
 			return false;
+		}
+
+		// (2.16) the copy of a_item a_actor carries but does not wear with the least charge (an enchanted weapon taken off:
+		// the game puts a staff away once it is empty). Its most is the weapon's enchantment amount; a copy with no
+		// ExtraCharge is full. a_charge: its charge now. Nullptr: no such copy, or every copy carried is full
+		RE::ExtraDataList* EmptiestCarried(RE::Actor* a_actor, RE::TESForm* a_item, float& a_charge, float& a_max)
+		{
+			auto* weap = a_item ? a_item->As<RE::TESObjectWEAP>() : nullptr;
+			if (!a_actor || !weap || !weap->formEnchanting) {
+				return nullptr;
+			}
+			a_max = static_cast<float>(weap->amountofEnchantment);
+			if (a_max <= 0.0f) {
+				return nullptr;
+			}
+			auto               inv = a_actor->GetInventory([weap](RE::TESBoundObject& a_obj) { return &a_obj == weap; });
+			RE::ExtraDataList* best = nullptr;
+			float              bestCharge = a_max;
+			for (auto& [obj, data] : inv) {
+				auto& entry = data.second;
+				if (!entry || !entry->extraLists) {
+					continue;
+				}
+				for (auto* xl : *entry->extraLists) {
+					if (!xl || xl->HasType(RE::ExtraDataType::kWorn) || xl->HasType(RE::ExtraDataType::kWornLeft)) {
+						continue;
+					}
+					const auto* xCharge = xl->GetByType<RE::ExtraCharge>();
+					if (xCharge && xCharge->charge < bestCharge) {
+						best = xl;
+						bestCharge = xCharge->charge;
+					}
+				}
+			}
+			a_charge = bestCharge;
+			return best;
+		}
+
+		// (2.16) how much charge the emptiest carried copy of a_item lacks (0: none carried, or all full)
+		float CarriedChargeRoom(RE::StaticFunctionTag*, RE::Actor* a_actor, RE::TESForm* a_item)
+		{
+			float charge = 0.0f;
+			float max = 0.0f;
+			// (review 12/12) a spend kept across equips can leave a negative charge: counted from 0, as AddCarriedCharge
+			return EmptiestCarried(a_actor, a_item, charge, max) ? max - (std::max)(0.0f, charge) : 0.0f;
+		}
+
+		// (2.16) a_energy added to the emptiest carried copy of a_item, up to its most (from 0 when the kept spend left it
+		// negative). a_hand 0 left / 1 right: that same copy put in that hand (EquipObject with no slot always takes the
+		// right; EquipItem could take another copy), with the hand's kept spend cleared first: the staff was put away, and a
+		// spend left there would put the staff back on empty (review 12/12). Below 0: not put on. False: no copy to fill
+		bool AddCarriedCharge(RE::StaticFunctionTag*, RE::Actor* a_actor, RE::TESForm* a_item, float a_energy, std::int32_t a_hand)
+		{
+			float charge = 0.0f;
+			float max = 0.0f;
+			auto* xl = a_energy > 0.0f ? EmptiestCarried(a_actor, a_item, charge, max) : nullptr;
+			auto* xCharge = xl ? xl->GetByType<RE::ExtraCharge>() : nullptr;
+			if (!xCharge) {
+				return false;
+			}
+			xCharge->charge = (std::min)(max, (std::max)(0.0f, charge) + a_energy);
+			auto* weap = a_item->As<RE::TESObjectWEAP>();
+			if (a_hand >= 0 && weap) {
+				const bool left = a_hand == 0;
+				// cleared unless that hand holds an enchanted weapon (whose charge it is); a spell the AI put there owns none
+				// (review 12/12)
+				auto* inHand = a_actor->GetEquippedObject(left);
+				auto* handWeap = inHand ? inHand->As<RE::TESObjectWEAP>() : nullptr;
+				if (!handWeap || !handWeap->formEnchanting) {
+					const auto av = left ? RE::ActorValue::kLeftItemCharge : RE::ActorValue::kRightItemCharge;
+					auto*      owner = a_actor->AsActorValueOwner();
+					if (const auto spent = a_actor->GetActorValueModifier(RE::ACTOR_VALUE_MODIFIER::kDamage, av); spent < 0.0f) {
+						owner->RestoreActorValue(av, -spent);
+					}
+				}
+				const RE::BGSEquipSlot* slot = nullptr;
+				if (auto* dom = RE::BGSDefaultObjectManager::GetSingleton()) {
+					auto* either = dom->GetObject<RE::BGSEquipSlot>(RE::DEFAULT_OBJECT::kEitherHandEquip);
+					auto* own = weap->GetEquipSlot();
+					slot = own && own == either ? dom->GetObject<RE::BGSEquipSlot>(left ? RE::DEFAULT_OBJECT::kLeftHandEquip : RE::DEFAULT_OBJECT::kRightHandEquip) : own;
+				}
+				RE::ActorEquipManager::GetSingleton()->EquipObject(a_actor, weap, xl, 1, slot, true, false, false, false);
+			}
+			return true;
 		}
 	}
 
@@ -755,6 +876,8 @@ namespace fae::loot
 		a_vm->RegisterFunction("TakeSoul", kScript, TakeSoul);              // the bag, and removes a gem: on the main thread
 		a_vm->RegisterFunction("FilledGemCount", kScript, FilledGemCount);  // the bag: on the main thread
 		a_vm->RegisterFunction("SetWornCharge", kScript, SetWornCharge);    // the worn item's extra data: on the main thread
+		a_vm->RegisterFunction("CarriedChargeRoom", kScript, CarriedChargeRoom);  // the inventory's extra data: on the main thread
+		a_vm->RegisterFunction("AddCarriedCharge", kScript, AddCarriedCharge);    // the inventory's extra data: on the main thread
 		a_vm->RegisterFunction("ArmorMargin", kScript, ArmorMargin);  // the worn gear: on the main thread
 		a_vm->RegisterFunction("SurelyWorseForAll", kScript, SurelyWorseForAll);
 		a_vm->RegisterFunction("CorpseItemCodes", kScript, CorpseItemCodes);

@@ -7,6 +7,9 @@
 
 #include <spdlog/sinks/basic_file_sink.h>
 
+#include <filesystem>
+#include <string>
+
 namespace
 {
 	void InitLogFile()
@@ -19,7 +22,7 @@ namespace
 		auto sink = std::make_shared<spdlog::sinks::basic_file_sink_mt>(path->string(), true);
 		auto logger = std::make_shared<spdlog::logger>("fae", std::move(sink));
 		logger->set_level(spdlog::level::info);
-		logger->flush_on(spdlog::level::info);
+		logger->flush_on(spdlog::level::info);  // every line at once: the lines before a crash are the ones that matter
 		logger->set_pattern("[FAE native] %v");
 		spdlog::set_default_logger(std::move(logger));
 	}
@@ -31,6 +34,28 @@ namespace
 			InitLogFile();
 		} catch (...) {
 		}
+	}
+
+	// (2.16) the scripts' log (Data/SKSE/Plugins/FollowerAutoEquip.log, FAE_Controller.Log) grows with every game: over
+	// 1 MB at start it becomes FollowerAutoEquip.1.log (the older ones .2 and .3, the oldest dropped), before any script
+	// writes to it. Nothing here ever stops the game
+	void RotateScriptLog()
+	{
+		namespace fs = std::filesystem;
+		std::error_code ec;
+		const fs::path  dir = fs::path("Data") / "SKSE" / "Plugins";
+		const fs::path  log = dir / "FollowerAutoEquip.log";
+		const auto      size = fs::file_size(log, ec);
+		if (ec || size < 1024 * 1024) {
+			return;
+		}
+		const auto old = [&](int a_n) { return dir / ("FollowerAutoEquip." + std::to_string(a_n) + ".log"); };
+		fs::remove(old(3), ec);
+		fs::rename(old(2), old(3), ec);
+		fs::rename(old(1), old(2), ec);
+		ec.clear();
+		fs::rename(log, old(1), ec);
+		spdlog::info("scripts' log: {} KB moved to FollowerAutoEquip.1.log{}", size / 1024, ec ? " (failed: " + ec.message() + ")" : "");
 	}
 }
 
@@ -45,12 +70,16 @@ SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
 	}
 	SKSE::Init(a_skse, false);  // our own logger: CommonLib's would replace it
 	spdlog::info("loaded, game {}", a_skse->RuntimeVersion().string());
+	RotateScriptLog();
+
 
 	auto* papyrus = SKSE::GetPapyrusInterface();
 	if (!papyrus || !papyrus->Register(fae::reads::Register) || !papyrus->Register(fae::combat::Register) || !papyrus->Register(fae::loot::Register) || !papyrus->Register(fae::trade::Register)) {
 		spdlog::error("could not register the Papyrus functions");
 		return false;
 	}
+	// (2.16) room for the staff charge fix's two rewritten calls and their stubs (Combat.cpp, staff::Install)
+	SKSE::AllocTrampoline(1 << 7);
 	// (2.14) stage 3: the spell check hooked now (vtables), the events once the data is loaded
 	fae::combat::Install();
 	if (auto* messaging = SKSE::GetMessagingInterface()) {
