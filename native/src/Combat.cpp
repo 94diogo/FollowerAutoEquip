@@ -48,6 +48,9 @@ namespace fae::combat
 		constexpr std::int32_t kBestSummon = 256;   // summons and raised dead, by their magicka cost
 		constexpr std::int32_t kBestArmor = 512;    // Alteration armor (Oakflesh and the like)
 		constexpr std::int32_t kBestWard = 1024;    // Restoration wards
+		// (2.17.1, the author 16/12) attack spells only in their half of the magicka
+		constexpr std::int32_t kAttackHigh = 2048;  // the Paladin: attacks while above half
+		constexpr std::int32_t kAttackLow = 4096;   // the Healer: heals first, attacks only at or below half
 
 		std::mutex                                     g_lock;
 		std::unordered_map<RE::FormID, std::int32_t>   g_masks;    // actor -> allowed schools
@@ -319,6 +322,34 @@ namespace fae::combat
 				const auto it = g_forgotten.find(a_actor->GetFormID());
 				if (it != g_forgotten.end() && it->second.contains(spell->GetFormID())) {
 					return false;  // logged when it was forgotten
+				}
+			}
+			// (2.17.1, the author 16/12: "reservar metade da magia para ofencisva e a outra para cura"; "o foco de uso de magias
+			// deve ser curas, e depois apenas dano. No paladino deve ser ao contrario") an attack spell only in its half of the
+			// magicka: the Paladin attacks while above half (the rest is for FAE's heals), the Healer only once at or below half
+			if (const auto* spell = a_item->As<RE::SpellItem>(); spell && spell->GetSpellType() == RE::MagicSystem::SpellType::kSpell && spell->IsHostile() && !FromFAE(spell)) {
+				std::int32_t mask = 0;
+				{
+					std::scoped_lock l{ g_lock };
+					const auto it = g_masks.find(a_actor->GetFormID());
+					mask = it != g_masks.end() ? it->second : 0;
+				}
+				if (mask > 0 && (mask & (kAttackHigh | kAttackLow)) != 0) {
+					auto*       av = a_actor->AsActorValueOwner();
+					const float max = av->GetPermanentActorValue(RE::ActorValue::kMagicka) +
+					                  a_actor->GetActorValueModifier(RE::ACTOR_VALUE_MODIFIER::kTemporary, RE::ActorValue::kMagicka);
+					const float cur = av->GetActorValue(RE::ActorValue::kMagicka);
+					if (max > 0.0f) {
+						const bool high = cur > max * 0.5f;
+						if ((mask & kAttackHigh) != 0 && !high) {
+							LogHeldOnce(a_actor, a_item, 3, "half the magicka is kept for the heals");
+							return false;
+						}
+						if ((mask & kAttackLow) != 0 && high) {
+							LogHeldOnce(a_actor, a_item, 4, "heals first: attacks only under half the magicka");
+							return false;
+						}
+					}
 				}
 			}
 			if (const auto* running = WouldDispel(a_actor, magic)) {
