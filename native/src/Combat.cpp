@@ -619,8 +619,18 @@ namespace fae::combat
 			if (a_armor->HasPartOf(S::kBody)) {
 				return false;
 			}
-			// (review 2.14) the hair slot alone counts only with armor on it: a mod's wig or hair piece stays
-			return a_armor->HasPartOf(S::kHead) || (a_armor->HasPartOf(S::kHair) && a_armor->armorRating > 0);
+			if (!a_armor->HasPartOf(S::kHead) && !a_armor->HasPartOf(S::kHair)) {
+				return false;
+			}
+			// (2.17, Nexus report on 2.16) a mod's wig or a wound bandage on the head slot, with no armor and no head-gear
+			// keyword, stays on. Helmets, masks and hoods carry armor or the game's ArmorHelmet / ClothingHead
+			// keyword (Skyrim.esm 0x6C0EE, 0x10CD11)
+			if (a_armor->armorRating > 0) {
+				return true;
+			}
+			static RE::BGSKeyword* kwHelmet = RE::TESForm::LookupByID<RE::BGSKeyword>(0x0006C0EE);
+			static RE::BGSKeyword* kwHood = RE::TESForm::LookupByID<RE::BGSKeyword>(0x0010CD11);
+			return (kwHelmet && a_armor->HasKeyword(kwHelmet)) || (kwHood && a_armor->HasKeyword(kwHood));
 		}
 
 		// (review 2.14) something worn that covers the body and the helmet's head or hair slot (a hooded robe): the
