@@ -561,6 +561,30 @@ namespace fae::loot
 			return pile ? pile.get() : nullptr;
 		}
 
+		// (2.18, FAI note 11/12) True when a healing circle stands within 300 units of a_actor: the FAI Healer's (Skyrim's
+		// CircleVitalityHazard 0B62EA, placed by FollowerAutoInstinct.dll, deleted when it ends). FAE then leaves that one
+		// to the circle instead of spending a heal or a potion on them too
+		bool InHealCircle(RE::StaticFunctionTag*, RE::Actor* a_actor)
+		{
+			auto* tes = RE::TES::GetSingleton();
+			if (!a_actor || !tes) {
+				return false;
+			}
+			static auto* circle = RE::TESDataHandler::GetSingleton()->LookupForm(0x0B62EA, "Skyrim.esm"sv);
+			if (!circle) {
+				return false;
+			}
+			bool found = false;
+			tes->ForEachReferenceInRange(a_actor, 300.0f, [&](RE::TESObjectREFR* a_ptr) {
+				if (a_ptr && a_ptr->GetBaseObject() == circle && !a_ptr->IsDisabled() && !a_ptr->IsDeleted()) {
+					found = true;
+					return RE::BSContainer::ForEachResult::kStop;
+				}
+				return RE::BSContainer::ForEachResult::kContinue;
+			});
+			return found;
+		}
+
 		// (item 4) the weapons dropped in this game session (dynamic references) within a_radius of the body, enabled and
 		// loaded, not a faction's, on the same floor (less than a_height apart): FAE_Controller.DroppedToBody
 		// still checks each one
@@ -885,6 +909,7 @@ namespace fae::loot
 		a_vm->RegisterFunction("WeaponSurelyWorse", kScript, WeaponSurelyWorse);
 		a_vm->RegisterFunction("AshPileOf", kScript, AshPileOf);                    // the body's extra data: on the main thread
 		a_vm->RegisterFunction("DroppedWeaponsNear", kScript, DroppedWeaponsNear);  // the cells' references: on the main thread
+		a_vm->RegisterFunction("InHealCircle", kScript, InHealCircle);  // the cells' references: on the main thread
 		return true;
 	}
 }

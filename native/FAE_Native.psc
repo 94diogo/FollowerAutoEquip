@@ -6,7 +6,7 @@ Scriptname FAE_Native Hidden
 ; the functions' version this script was written for: the DLL's ApiVersion() must be the same (an old script with a new
 ; DLL, or the other way round, is never mixed)
 Int Function ExpectedApi() Global
-	Return 19
+	Return 20
 EndFunction
 
 ; the DLL is loaded and speaks this script's version. SKSE answers -1 for a plugin that isn't loaded, so the native
@@ -21,7 +21,8 @@ EndFunction
 Int Function ApiVersion() Global Native
 
 ; (2.14, stage 3) spells by role: the schools the combat AI may pick for this follower (1 Alteration, 2 Conjuration,
-; 4 Destruction, 8 Illusion, 16 Restoration, 32 Alteration armor only; 0: no spell at all; -1: no filter). Powers,
+; 4 Destruction, 8 Illusion, 16 Restoration, 32 Alteration armor only; 2.17.1: 2048 attack spells only above half the
+; magicka, 4096 only at or below half; 0: no spell at all; -1: no filter). Powers,
 ; shouts, scrolls, staffs and FAE's own spells are never held back. Kept by the DLL until the next load
 Function SetRoleSpells(Actor akActor, Int aiMask) Global Native
 Function ClearRoleSpells() Global Native
@@ -92,6 +93,9 @@ Form[] Function SurelyWorseForAll(Form[] akItems, Actor[] akTakers, Float[] afMa
 ; (2.14, DLL item 4) weapons dropped this session within afRadius of akBody, loaded, not owned by a faction, less than
 ; afHeight apart in height (FAE_Controller.DroppedToBody checks each one as before)
 ObjectReference[] Function DroppedWeaponsNear(Actor akBody, Float afRadius, Float afHeight) Global Native
+
+; (2.18, API 20) True when a healing circle (the FAI Healer's, Skyrim's CircleVitalityHazard) stands within 300 units of akActor
+Bool Function InHealCircle(Actor akActor) Global Native
 
 ; FAE_Controller.LoadOrderSig's rule, the same string
 String Function LoadOrderSig() Global Native

@@ -188,9 +188,29 @@ namespace fae::combat
 			std::uint32_t alive = 0;
 			for (const auto& data : mh->commandedActors) {
 				auto summon = data.commandedActor.get();
-				if (summon && !summon->IsDead()) {
-					++alive;
+				if (!summon || summon->IsDead()) {
+					continue;
 				}
+				++alive;
+			}
+			// (2.18, FAI note 11/12) the FAI's own summons come with an extra slot of their own (a perk while its marker spell
+			// runs on the follower, one marker per summon: FollowerAutoInstinct.esp 0x86F, and 0x87F for the second wolf).
+			// Counted by the markers, not by the summon's spell: FAI's top summon is the game's own Dawnguard spell
+			static auto* dh = RE::TESDataHandler::GetSingleton();
+			static RE::SpellItem* faiMark = dh->LookupForm<RE::SpellItem>(0x86F, "FollowerAutoInstinct.esp"sv);
+			static RE::SpellItem* faiMark2 = dh->LookupForm<RE::SpellItem>(0x87F, "FollowerAutoInstinct.esp"sv);
+			static RE::BGSPerk* faiPerk = dh->LookupForm<RE::BGSPerk>(0x870, "FollowerAutoInstinct.esp"sv);  // the slot the markers give
+			if ((faiMark || faiMark2) && faiPerk && alive > 0 && a_actor->HasPerk(faiPerk)) {
+				std::uint32_t marks = 0;
+				if (auto* effects = a_actor->AsMagicTarget()->GetActiveEffectList()) {
+					std::unordered_set<const RE::MagicItem*> seen;  // one per marker spell, however many effects it has
+					for (const auto* ae : *effects) {
+						if (ae && ae->spell && (ae->spell == faiMark || ae->spell == faiMark2) && ae->flags.none(RE::ActiveEffect::Flag::kInactive) && ae->flags.none(RE::ActiveEffect::Flag::kDispelled) && seen.insert(ae->spell).second) {
+							++marks;
+						}
+					}
+				}
+				alive = alive > marks ? alive - marks : 0;
 			}
 			// (review 2.14) by its FormID (Skyrim.esm 000D5F1C): the game keeps no editor IDs for perks
 			static RE::BGSPerk* twinSouls = RE::TESDataHandler::GetSingleton()->LookupForm<RE::BGSPerk>(0x0D5F1C, "Skyrim.esm"sv);
@@ -554,7 +574,13 @@ namespace fae::combat
 							const float left = actor->AsActorValueOwner()->GetActorValue(RE::ActorValue::kMagicka);
 							room = std::clamp(left / (cost * 3.0f), 0.25f, 1.0f);
 						}
-						weight += power / 30.0f * room;
+						// (2.18) damage per second: a spell that takes long to charge hits less often. A 0.5 s charge counts as it
+						// is, 1.5 s about half (a concentration spell already counts 3 s of damage, as the game does)
+						float pace = 1.0f;
+						if (spell->GetCastingType() != RE::MagicSystem::CastingType::kConcentration) {
+							pace = std::clamp(1.0f / (0.5f + (std::max)(spell->data.chargeTime, 0.0f)), 0.4f, 1.2f);
+						}
+						weight += power / 30.0f * room * pace;
 						break;
 					}
 				case Boost::kSummon:
