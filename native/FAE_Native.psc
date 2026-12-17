@@ -6,7 +6,7 @@ Scriptname FAE_Native Hidden
 ; the functions' version this script was written for: the DLL's ApiVersion() must be the same (an old script with a new
 ; DLL, or the other way round, is never mixed)
 Int Function ExpectedApi() Global
-	Return 20
+	Return 22
 EndFunction
 
 ; the DLL is loaded and speaks this script's version. SKSE answers -1 for a plugin that isn't loaded, so the native
@@ -96,6 +96,24 @@ ObjectReference[] Function DroppedWeaponsNear(Actor akBody, Float afRadius, Floa
 
 ; (2.18, API 20) True when a healing circle (the FAI Healer's, Skyrim's CircleVitalityHazard) stands within 300 units of akActor
 Bool Function InHealCircle(Actor akActor) Global Native
+
+; (2.19, API 21) the spells akActor cast of one school since the last call (0 Destruction, 1 Restoration, 2 Conjuration,
+; 3 Alteration, 4 Illusion); only members FAE told about (SetRoleSpells), never FAE's own spells. The count goes back to 0
+Int Function TakeCasts(Actor akActor, Int aiSchool) Global Native
+
+; (2.19, API 21) akActor's real hits of one kind since the last call: 0 one-handed, 1 two-handed, 2 bow or crossbow dealt
+; (bound weapons too); 3 blocked, 4 taken; 5 sneak attacks. The count goes back to 0
+Int Function TakeHits(Actor akActor, Int aiKind) Global Native
+
+; (2.19, API 21) plays a sound of the game's interface by its descriptor's editor ID (UISpellLearned, UIActivateFail)
+Function UiSound(String asEditorID) Global Native
+
+; (2.19, API 22) a scripted heal shown as a real cast: FAE's show spell (no cost, no heal) lent to akHealer's hand (the right
+; one when the left holds a shield) and cast at akPatient, the hand given back after. False: not this time (the hand
+; busy, a show already in flight, not loaded). The health is still restored by the caller
+Bool Function CastShow(Actor akHealer, Actor akPatient, Spell akShow) Global Native
+; (2.19, API 22) a show of akActor still in flight
+Bool Function CastShowBusy(Actor akActor) Global Native
 
 ; FAE_Controller.LoadOrderSig's rule, the same string
 String Function LoadOrderSig() Global Native

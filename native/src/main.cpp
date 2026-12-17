@@ -4,6 +4,7 @@
 #include "Loot.h"
 #include "Trade.h"
 #include "Reads.h"
+#include "RealCast.h"
 
 #include <spdlog/sinks/basic_file_sink.h>
 
@@ -82,6 +83,7 @@ SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
 	SKSE::AllocTrampoline(1 << 7);
 	// (2.14) stage 3: the spell check hooked now (vtables), the events once the data is loaded
 	fae::combat::Install();
+	fae::realcast::InstallHold();  // (2.19) after the combat hooks: the hold wraps their scores
 	if (auto* messaging = SKSE::GetMessagingInterface()) {
 		messaging->RegisterListener([](SKSE::MessagingInterface::Message* a_msg) {
 			if (!a_msg) {
@@ -90,8 +92,12 @@ SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
 			if (a_msg->type == SKSE::MessagingInterface::kDataLoaded) {
 				fae::combat::RegisterSinks();
 				fae::trade::RegisterSinks();
+				fae::realcast::StartThread();
 			} else if (a_msg->type == SKSE::MessagingInterface::kPreLoadGame || a_msg->type == SKSE::MessagingInterface::kNewGame) {
 				fae::combat::Reset();
+				fae::realcast::Reset();
+			} else if (a_msg->type == SKSE::MessagingInterface::kSaveGame) {
+				fae::realcast::EndAll("save");  // (2.19) no lent spell in the save
 			}
 		});
 	}

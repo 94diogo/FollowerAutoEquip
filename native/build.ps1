@@ -1,5 +1,5 @@
 # Builds FollowerAutoEquip.dll (Release, SE + AE) in native/build/release. Needs VS 2022 Build Tools, CMake, Ninja and
-# vcpkg (VCPKG_ROOT). Clone with --recurse-submodules.
+# vcpkg (VCPKG_ROOT), the same setup as FollowerNameplates.
 $ErrorActionPreference = "Stop"
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $vs = Get-ChildItem "C:\Program Files*\Microsoft Visual Studio\2022\*\Common7\Tools\Launch-VsDevShell.ps1" | Select-Object -First 1

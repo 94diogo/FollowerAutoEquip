@@ -11,8 +11,9 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
 
-# CommonLibSSE-NG (alandtse fork, tag v16.12.0): the extern/CommonLibSSE-NG submodule (SE + AE in one DLL, no VR)
-set(FAE_COMMONLIB_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../extern/CommonLibSSE-NG"
+# CommonLibSSE-NG (alandtse fork), the same pinned checkout FollowerNameplates builds against (SE + AE in one DLL,
+# no VR)
+set(FAE_COMMONLIB_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../FollowerNameplates/extern/CommonLibSSE-NG"
     CACHE PATH "CommonLibSSE-NG source checkout")
 set(ENABLE_SKYRIM_SE ON CACHE BOOL "" FORCE)
 set(ENABLE_SKYRIM_AE ON CACHE BOOL "" FORCE)
@@ -55,13 +56,14 @@ add_commonlibsse_plugin(FollowerAutoEquip
         src/Reads.cpp
         src/Combat.cpp
         src/Loot.cpp
-        src/Trade.cpp)
+        src/Trade.cpp
+        src/RealCast.cpp)
 
 target_include_directories(FollowerAutoEquip PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(FollowerAutoEquip PRIVATE spdlog::spdlog)
 target_precompile_headers(FollowerAutoEquip PRIVATE src/PCH.h)
 target_compile_definitions(FollowerAutoEquip PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_compile_options(FollowerAutoEquip PRIVATE /W4 /permissive- /Zc:preprocessor /utf-8)
-# (2.18) a .pdb beside the Release DLL, to read crash logs (not shipped)
+# (2.18) a .pdb beside the Release DLL, kept in releases\<version>\ to read crash logs (not shipped)
 target_compile_options(FollowerAutoEquip PRIVATE $<$<CONFIG:Release>:/Zi>)
 target_link_options(FollowerAutoEquip PRIVATE $<$<CONFIG:Release>:/DEBUG /OPT:REF /OPT:ICF>)

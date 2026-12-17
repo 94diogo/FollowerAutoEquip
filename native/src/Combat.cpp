@@ -1,6 +1,7 @@
 #include "PCH.h"
 
 #include "Combat.h"
+#include "RealCast.h"
 
 #include <algorithm>
 #include <atomic>
@@ -51,6 +52,15 @@ namespace fae::combat
 		// (2.17.1, the author 16/12) attack spells only in their half of the magicka
 		constexpr std::int32_t kAttackHigh = 2048;  // the Paladin: attacks while above half
 		constexpr std::int32_t kAttackLow = 4096;   // the Healer: heals first, attacks only at or below half
+		// (2.19, the author 17/12: "paladino deve a todo momento estar com um escudo na mão, alterando apenas entre arma e
+		// magia"; "espadachim arcano, deve a todo momento estar com uma arma de uma mão equipada e a outra de magia") which
+		// hand a spell may go in, so the other one keeps its piece
+		constexpr std::int32_t kSpellRightOnly = 8192;   // the Paladin: the shield stays in the left hand
+		constexpr std::int32_t kSpellLeftOnly = 16384;   // the Spellsword: the one-hander stays in the right hand
+		constexpr std::int32_t kOneHandBound = 32768;    // (2.19) Spellsword, Summoner: bound weapons of one hand only
+		constexpr RE::FormID   kRightHandSlot = 0x13F42;
+		constexpr RE::FormID   kLeftHandSlot = 0x13F43;
+		constexpr RE::FormID   kBothHandsSlot = 0x13F45;
 
 		std::mutex                                     g_lock;
 		std::unordered_map<RE::FormID, std::int32_t>   g_masks;    // actor -> allowed schools
@@ -65,6 +75,13 @@ namespace fae::combat
 		std::unordered_set<RE::FormID>                 g_swapped;
 		std::unordered_map<RE::FormID, std::chrono::steady_clock::time_point> g_told;  // (item 9) last event sent to Papyrus  // (item 9) members something was put on since Papyrus last asked
 		std::int32_t                                   g_gen = 0;  // raised by each Reset: tasks queued before it do nothing
+		// (2.19, the author 17/12: Lydia's Restoration never rose) spells a member cast, by school (actor << 3 | school
+		// index 0-4), taken by Papyrus at the fight's end (TakeCasts) for the skill's practice
+		std::unordered_map<std::uint64_t, std::int32_t> g_casts;
+		// (2.19, the author 17/12: "reavaliar como todas as skills sobem ... de acordo com o uso correto delas") real hits by
+		// member (actor << 3 | kind): 0 one-handed, 1 two-handed, 2 bow or crossbow dealt; 3 blocked, 4 taken; 5 sneak attacks
+		std::unordered_map<std::uint64_t, std::int32_t> g_hits;
+		std::unordered_set<std::uint64_t>               g_handLogged;  // (2.19) hand refusals already in the log: (actor, spell, hand)
 
 		// ---------------------------------------------------------------- spells
 
@@ -97,6 +114,113 @@ namespace fae::combat
 			default:
 				return 0;
 			}
+		}
+
+		// (2.19) the hand a spell would go in, against the role's hand rule. The combat inventory keeps one entry per hand
+		// (itemSlot.equipSlot); "either hand" or none tells nothing and is let through
+		// (2.19, the author 17/12: "espadachim pode invocar armas de uma mão, ficando com duas armas equipadas uma em cada
+		// mão") a bound bow, crossbow or two-handed weapon would take both hands: refused under kOneHandBound
+		bool BoundAllowed(RE::Actor* a_actor, RE::TESForm* a_item)
+		{
+			const auto* spell = a_actor && a_item ? a_item->As<RE::SpellItem>() : nullptr;
+			if (!spell || spell->GetSpellType() != RE::MagicSystem::SpellType::kSpell || FromFAE(spell)) {
+				return true;
+			}
+			std::int32_t mask = 0;
+			{
+				std::scoped_lock l{ g_lock };
+				const auto it = g_masks.find(a_actor->GetFormID());
+				if (it == g_masks.end()) {
+					return true;
+				}
+				mask = it->second;
+			}
+			if (mask < 0 || (mask & kOneHandBound) == 0) {
+				return true;
+			}
+			for (const auto* eff : spell->effects) {
+				const auto* mgef = eff ? eff->baseEffect : nullptr;
+				if (!mgef || mgef->GetArchetype() != RE::EffectArchetypes::ArchetypeID::kBoundWeapon) {
+					continue;
+				}
+				const auto* weap = mgef->data.associatedForm ? mgef->data.associatedForm->As<RE::TESObjectWEAP>() : nullptr;
+				if (weap && !(weap->IsOneHandedSword() || weap->IsOneHandedDagger() || weap->IsOneHandedAxe() || weap->IsOneHandedMace())) {
+					const auto key = (static_cast<std::uint64_t>(a_actor->GetFormID()) << 32) | spell->GetFormID();
+					bool first = false;
+					{
+						std::scoped_lock l{ g_lock };
+						first = g_handLogged.insert(key * 4).second;
+					}
+					if (first) {
+						spdlog::info("bound: {:08X} won't cast {:08X} {} (a weapon for both hands)", a_actor->GetFormID(), spell->GetFormID(), spell->GetName());
+					}
+					return false;
+				}
+			}
+			return true;
+		}
+
+		bool HandAllowed(RE::Actor* a_actor, const RE::CombatInventoryItem* a_this)
+		{
+			if (!a_actor || !a_this || !a_this->item) {
+				return true;
+			}
+			const auto* spell = a_this->item->As<RE::SpellItem>();
+			if (!spell || spell->GetSpellType() != RE::MagicSystem::SpellType::kSpell || FromFAE(spell)) {
+				return true;
+			}
+			std::int32_t mask = 0;
+			{
+				std::scoped_lock l{ g_lock };
+				const auto it = g_masks.find(a_actor->GetFormID());
+				if (it == g_masks.end()) {
+					return true;
+				}
+				mask = it->second;
+			}
+			if (mask <= 0 || (mask & (kSpellRightOnly | kSpellLeftOnly)) == 0) {
+				return true;
+			}
+			const auto* slot = a_this->itemSlot.equipSlot;
+			const RE::FormID hand = slot ? slot->GetFormID() : 0;
+			bool refuse = false;
+			if (hand == kBothHandsSlot) {
+				refuse = true;  // a two-handed cast would take the shield or the blade away
+			} else if ((mask & kSpellRightOnly) != 0 && hand == kLeftHandSlot) {
+				refuse = true;
+			} else if ((mask & kSpellLeftOnly) != 0 && hand == kRightHandSlot) {
+				refuse = true;
+			}
+			if (!refuse) {
+				return true;
+			}
+			// (review) only while the other hand holds its piece: a Paladin with no shield on, or a Spellsword with no weapon in the
+			// right hand, casts with either hand rather than fight with an empty one
+			if ((mask & kSpellRightOnly) != 0) {
+				const auto* left = a_actor->GetEquippedObject(true);
+				if (!left || !left->Is(RE::FormType::Armor)) {
+					return true;
+				}
+			} else {
+				// (review) a one-hander only: with a two-handed weapon or a bow, a spell in the left would take it off
+				const auto* right = a_actor->GetEquippedObject(false);
+				const auto* blade = right ? right->As<RE::TESObjectWEAP>() : nullptr;
+				if (!blade || !(blade->IsOneHandedSword() || blade->IsOneHandedDagger() || blade->IsOneHandedAxe() || blade->IsOneHandedMace())) {
+					return true;
+				}
+			}
+			const auto key = (static_cast<std::uint64_t>(a_actor->GetFormID()) << 32) | spell->GetFormID();
+			const auto hkey = key * 4 + (hand == kLeftHandSlot ? 1 : (hand == kRightHandSlot ? 2 : 3));
+			bool first = false;
+			{
+				std::scoped_lock l{ g_lock };
+				first = g_handLogged.insert(hkey).second;
+			}
+			if (first) {
+				spdlog::info("hands: {:08X} won't cast {:08X} {} in the {} hand (the other hand keeps its {})", a_actor->GetFormID(), spell->GetFormID(), spell->GetName(),
+					hand == kLeftHandSlot ? "left" : (hand == kRightHandSlot ? "right" : "both"), (mask & kSpellRightOnly) != 0 ? "shield" : "weapon");
+			}
+			return false;
 		}
 
 		// (2.14.4) a Restoration heal that flies or lands on a spot (aimed, target location) heals whoever it reaches, an enemy
@@ -398,6 +522,9 @@ namespace fae::combat
 				}
 				auto attacker = a_controller->attackerHandle.get();
 				if (!Allowed(attacker.get(), a_this->item)) {
+					return false;
+				}
+				if (!HandAllowed(attacker.get(), a_this) || !BoundAllowed(attacker.get(), a_this->item)) {
 					return false;
 				}
 				if (!WorthCasting(attacker.get(), a_controller, a_this->item)) {
@@ -807,7 +934,9 @@ namespace fae::combat
 
 		class Sinks :
 			public RE::BSTEventSink<RE::TESCombatEvent>,
-			public RE::BSTEventSink<RE::TESEquipEvent>
+			public RE::BSTEventSink<RE::TESEquipEvent>,
+			public RE::BSTEventSink<RE::TESSpellCastEvent>,
+			public RE::BSTEventSink<RE::TESHitEvent>
 		{
 		public:
 			static Sinks* Get()
@@ -838,6 +967,105 @@ namespace fae::combat
 					QueueStow(id);
 				} else if (helmet != 0) {
 					QueueWear(id, helmet, false);
+				}
+				return RE::BSEventNotifyControl::kContinue;
+			}
+
+			// (2.19) a hit dealt or taken by a member, counted for the skill it trains (bound weapons count as weapons)
+			RE::BSEventNotifyControl ProcessEvent(const RE::TESHitEvent* a_event, RE::BSTEventSource<RE::TESHitEvent>*) override
+			{
+				if (!a_event) {
+					return RE::BSEventNotifyControl::kContinue;
+				}
+				const auto causeID = a_event->cause ? a_event->cause->GetFormID() : 0;
+				const auto targetID = a_event->target ? a_event->target->GetFormID() : 0;
+				bool byMember = false;
+				bool onMember = false;
+				{
+					std::scoped_lock l{ g_lock };
+					byMember = causeID != 0 && g_members.contains(causeID);
+					onMember = targetID != 0 && g_members.contains(targetID);
+				}
+				if (!byMember && !onMember) {
+					return RE::BSEventNotifyControl::kContinue;
+				}
+				auto add = [](RE::FormID a_id, std::uint64_t a_kind) {
+					std::scoped_lock l{ g_lock };
+					auto& n = g_hits[(static_cast<std::uint64_t>(a_id) << 3) | a_kind];
+					if (n < 1000) {
+						++n;
+					}
+				};
+				// (review) a physical blow only: a weapon or an arrow; spells, poison and traps train no weapon or armor
+				const auto* weap = RE::TESForm::LookupByID<RE::TESObjectWEAP>(a_event->source);
+				const bool  bash = a_event->flags.any(RE::TESHitEvent::Flag::kBashAttack);
+				if (byMember && causeID != targetID && bash) {
+					add(causeID, 3);  // (review) a bash trains Block, as the player's does
+				} else if (byMember && causeID != targetID) {
+					if (weap) {
+						if (weap->IsOneHandedSword() || weap->IsOneHandedDagger() || weap->IsOneHandedAxe() || weap->IsOneHandedMace()) {
+							add(causeID, 0);
+						} else if (weap->IsTwoHandedSword() || weap->IsTwoHandedAxe()) {
+							add(causeID, 1);
+						} else if (weap->IsBow() || weap->IsCrossbow()) {
+							add(causeID, 2);
+						}
+						if (a_event->flags.any(RE::TESHitEvent::Flag::kSneakAttack)) {
+							add(causeID, 5);
+						}
+					}
+				}
+				if (onMember && causeID != targetID && weap) {
+					add(targetID, a_event->flags.any(RE::TESHitEvent::Flag::kHitBlocked) ? 3 : 4);
+				}
+				return RE::BSEventNotifyControl::kContinue;
+			}
+
+			// (2.19) a spell a member cast, counted for the skill it trains. FAE's own spells (scripted heals already count)
+			// and powers, scrolls or staffs (not a spell of the actor's) are left out
+			RE::BSEventNotifyControl ProcessEvent(const RE::TESSpellCastEvent* a_event, RE::BSTEventSource<RE::TESSpellCastEvent>*) override
+			{
+				if (!a_event || !a_event->object) {
+					return RE::BSEventNotifyControl::kContinue;
+				}
+				if (auto* caster = a_event->object->As<RE::Actor>()) {
+					fae::realcast::OnCastEvent(caster, a_event->spell);  // (2.19) a shown heal of ours left the hand
+				}
+				const auto id = a_event->object->GetFormID();
+				{
+					std::scoped_lock l{ g_lock };
+					if (!g_members.contains(id)) {
+						return RE::BSEventNotifyControl::kContinue;
+					}
+				}
+				const auto* spell = RE::TESForm::LookupByID<RE::SpellItem>(a_event->spell);
+				if (!spell || spell->GetSpellType() != RE::MagicSystem::SpellType::kSpell || FromFAE(spell)) {
+					return RE::BSEventNotifyControl::kContinue;
+				}
+				std::uint64_t school = 0;
+				switch (spell->GetAssociatedSkill()) {
+				case RE::ActorValue::kDestruction:
+					school = 0;
+					break;
+				case RE::ActorValue::kRestoration:
+					school = 1;
+					break;
+				case RE::ActorValue::kConjuration:
+					school = 2;
+					break;
+				case RE::ActorValue::kAlteration:
+					school = 3;
+					break;
+				case RE::ActorValue::kIllusion:
+					school = 4;
+					break;
+				default:
+					return RE::BSEventNotifyControl::kContinue;
+				}
+				std::scoped_lock l{ g_lock };
+				auto& n = g_casts[(static_cast<std::uint64_t>(id) << 3) | school];
+				if (n < 1000) {
+					++n;
 				}
 				return RE::BSEventNotifyControl::kContinue;
 			}
@@ -1496,6 +1724,62 @@ namespace fae::combat
 		// (2.16) a boss by the game's records, at any level (FAE_Party.BossByRecord): a dungeon's Boss reference (location ref
 		// type Skyrim.esm 000130F7, the one HasRefType reads), a dragon (ActorTypeDragon), a dragon priest, Dawnguard's boss
 		// keyword, a named boss of the base game and its add-ons
+		// (2.19, API 21) the spells akActor cast of one school (0 Destruction, 1 Restoration, 2 Conjuration, 3 Alteration,
+		// 4 Illusion) since the last call; the count goes back to 0
+		std::int32_t TakeCasts(RE::StaticFunctionTag*, RE::Actor* a_actor, std::int32_t a_school)
+		{
+			if (!a_actor || a_school < 0 || a_school > 4) {
+				return 0;
+			}
+			std::scoped_lock l{ g_lock };
+			const auto it = g_casts.find((static_cast<std::uint64_t>(a_actor->GetFormID()) << 3) | static_cast<std::uint64_t>(a_school));
+			if (it == g_casts.end()) {
+				return 0;
+			}
+			const auto n = it->second;
+			g_casts.erase(it);
+			return n;
+		}
+
+		// (2.19, API 21, idea 40) a sound of the game's interface by its descriptor's editor ID (UISpellLearned,
+		// UIActivateFail): the tome handed to a follower learned or refused, as the player hears for their own
+		void UiSound(RE::StaticFunctionTag*, RE::BSFixedString a_editorID)
+		{
+			if (!a_editorID.empty()) {
+				RE::PlaySound(a_editorID.c_str());
+			}
+		}
+
+		// (2.19, API 22, the author 17/12: "as magias e ações devem ter animações sempre") a scripted heal shown as a real cast
+		// of FAE's show spell from akHealer's hand at akPatient (RealCast.cpp); false: not this time (hand busy, not loaded)
+		bool CastShow(RE::StaticFunctionTag*, RE::Actor* a_healer, RE::Actor* a_patient, RE::SpellItem* a_spell)
+		{
+			return fae::realcast::Start(a_healer, a_spell, a_patient);
+		}
+
+		// (2.19, API 22) a shown cast of akActor still in flight
+		bool CastShowBusy(RE::StaticFunctionTag*, RE::Actor* a_actor)
+		{
+			return fae::realcast::Busy(a_actor);
+		}
+
+		// (2.19, API 21) akActor's real hits of one kind since the last call (0 one-handed, 1 two-handed, 2 bow or crossbow
+		// dealt; 3 blocked, 4 taken; 5 sneak attacks); the count goes back to 0
+		std::int32_t TakeHits(RE::StaticFunctionTag*, RE::Actor* a_actor, std::int32_t a_kind)
+		{
+			if (!a_actor || a_kind < 0 || a_kind > 5) {
+				return 0;
+			}
+			std::scoped_lock l{ g_lock };
+			const auto it = g_hits.find((static_cast<std::uint64_t>(a_actor->GetFormID()) << 3) | static_cast<std::uint64_t>(a_kind));
+			if (it == g_hits.end()) {
+				return 0;
+			}
+			const auto n = it->second;
+			g_hits.erase(it);
+			return n;
+		}
+
 		bool IsBoss(RE::StaticFunctionTag*, RE::Actor* a_actor)
 		{
 			if (!a_actor || a_actor->IsPlayerRef()) {
@@ -1752,6 +2036,8 @@ namespace fae::combat
 		if (auto* events = RE::ScriptEventSourceHolder::GetSingleton()) {
 			events->AddEventSink<RE::TESCombatEvent>(Sinks::Get());
 			events->AddEventSink<RE::TESEquipEvent>(Sinks::Get());
+			events->AddEventSink<RE::TESSpellCastEvent>(Sinks::Get());
+			events->AddEventSink<RE::TESHitEvent>(Sinks::Get());
 			spdlog::info("helmet only in combat: combat and equip events watched");
 		}
 	}
@@ -1787,6 +2073,9 @@ namespace fae::combat
 		g_told.clear();
 		g_forgotten.clear();
 		g_heldLogged.clear();
+		g_casts.clear();
+		g_hits.clear();
+		g_handLogged.clear();
 		++g_gen;
 	}
 
@@ -1810,6 +2099,11 @@ namespace fae::combat
 		a_vm->RegisterFunction("RefreshCombatList", kScript, RefreshCombatList);        // the combat controller: on the main thread
 		a_vm->RegisterFunction("SpellAiUse", kScript, SpellAiUse, true);                // static data: any thread
 		a_vm->RegisterFunction("CarryLimit", kScript, CarryLimit);                      // perk entries: on the main thread
+		a_vm->RegisterFunction("TakeCasts", kScript, TakeCasts, true);                  // a map under its lock: any thread
+		a_vm->RegisterFunction("TakeHits", kScript, TakeHits, true);                    // a map under its lock: any thread
+		a_vm->RegisterFunction("UiSound", kScript, UiSound);                            // the audio manager: on the main thread
+		a_vm->RegisterFunction("CastShow", kScript, CastShow);                          // the hands and the caster: on the main thread
+		a_vm->RegisterFunction("CastShowBusy", kScript, CastShowBusy, true);            // a list under its lock: any thread
 		a_vm->RegisterFunction("IsBoss", kScript, IsBoss);                              // the actor's extra data: on the main thread
 		a_vm->RegisterFunction("EquipBestCopy", kScript, EquipBestCopy);                // the inventory and the equip: on the main thread
 
